@@ -120,3 +120,19 @@ def test_bm25_search_respects_k_and_returns_scores() -> None:
     # Scores are sorted descending.
     scores = [score for _, score in hits]
     assert scores == sorted(scores, reverse=True)
+
+
+def test_empty_store_has_usable_bm25_snapshot():
+    from docsqa.bm25 import BM25Index
+
+    class EmptyStore:
+        def all_chunks(self, doc_ids=None):
+            return []
+
+        def list_documents(self):
+            return []
+
+    index = BM25Index.from_store(EmptyStore())
+    assert index.chunks == []
+    assert index.bm25 is not None
+    assert index.search("anything", 5) == []

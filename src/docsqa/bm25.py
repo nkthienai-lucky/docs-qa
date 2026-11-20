@@ -43,6 +43,13 @@ def tokenize_vi(text: str) -> list[str]:
     return tokens
 
 
+class _EmptyBM25:
+    """Stand-in for an empty corpus; rank_bm25 cannot score zero documents."""
+
+    def get_scores(self, tokens: list[str]) -> list[float]:
+        return []
+
+
 @dataclass
 class BM25Index:
     """Lexical index over a fixed chunk set, backed by ``rank_bm25``.
@@ -62,7 +69,7 @@ class BM25Index:
     @classmethod
     def build(cls, chunks: list[Chunk]) -> BM25Index:
         tokenized_corpus = [tokenize_vi(chunk.text) for chunk in chunks]
-        bm25 = BM25Okapi(tokenized_corpus)
+        bm25 = BM25Okapi(tokenized_corpus) if tokenized_corpus else _EmptyBM25()
         return cls(
             chunks=list(chunks),
             chunk_ids=[chunk.chunk_id for chunk in chunks],
