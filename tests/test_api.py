@@ -508,3 +508,17 @@ def test_config_endpoint_rebuilds_runtime_and_closes_old_store(tmp_path, monkeyp
     assert original.closed
     assert app.state.store is not original
     assert len(stores) == 2
+
+
+def test_config_endpoint_allows_private_gateway_but_not_public_client(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from docsqa.api import create_app
+    pipeline = SimpleNamespace(retrievers={"v1": object()})
+    store = SimpleNamespace(close=lambda: None, check_ready=lambda: True)
+    app = create_app(pipeline, store, tmp_path, configurator=lambda payload: None)
+    monkeypatch.setenv("RUNTIME_CONFIG_EDITABLE", "true")
+    with TestClient(app, client=("172.18.0.1", 123)) as client:
+        assert client.post("/config", json={}).status_code == 200
+    with TestClient(app, client=("8.8.8.8", 123)) as client:
+        assert client.post("/config", json={}).status_code == 403

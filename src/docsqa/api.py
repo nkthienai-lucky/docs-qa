@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
 import threading
@@ -115,8 +116,13 @@ def create_app(pipeline: Pipeline, store: VectorStore, data_dir: Path, configura
         if os.environ.get("RUNTIME_CONFIG_EDITABLE", "").lower() != "true":
             raise HTTPException(403, "runtime configuration is disabled")
         client = request.client.host if request.client else ""
-        if client not in {"127.0.0.1", "::1", "localhost"}:
-            raise HTTPException(403, "runtime configuration requires loopback")
+        try:
+            address = ipaddress.ip_address(client)
+            allowed = address.is_loopback or address.is_private
+        except ValueError:
+            allowed = client == "localhost"
+        if not allowed:
+            raise HTTPException(403, "runtime configuration requires a private client")
         if configurator is None:
             raise HTTPException(503, "runtime configurator unavailable")
         clean = {}
