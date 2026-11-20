@@ -5,14 +5,20 @@ Render template is an optional legacy alternative, not the active deployment.
 
 ## Current rollout (2026-11-20)
 
-- `docsqa-vps:cpu` built on the VPS; CPU Torch 2.15.0 and Docling/API/UI
-  imports passed with networking disabled. Docker reports 3.23 GB for the image.
-- `docsqa-db-1` is running and healthy, with no published database port.
-- API startup is **pending runtime provider configuration and approval**. No
-  successful `/ready`, provider smoke, document ingestion or end-to-end QA is
-  claimed. The existing chatbot services were left unchanged.
-- This is private staging, not a certified public production service. Application
-  auth/rate limits and remaining DB concurrency/recovery review are still open.
+- `docsqa-vps:ui` is built and running as `docsqa-api-1`, published only at
+  `127.0.0.1:8001`. `/health` and `/ready` both return 200 with
+  `config/index/database validated` and `providers configured`.
+- `docsqa-db-1` is healthy on the internal Compose network with no published
+  database port. Pre-start backup: `/data/docsqa/backups/docsqa-before-cloudflare.dump`.
+- Providers: Cloudflare chat `@cf/qwen/qwen2.5-coder-32b-instruct`, embedding
+  `@cf/baai/bge-m3` (1024 dimensions), rerank `@cf/baai/bge-reranker-base`
+  via selector `cloudflare`. Account ID/token are only in private `.env.vps`.
+  **Rotate the token that appeared in chat and update `.env.vps`.**
+- `RUNTIME_DEPLOYMENT_APPROVED=true` and `RUNTIME_CONFIG_EDITABLE=true` in the
+  private env for loopback/private-gateway use only. The config endpoint was
+  verified with a no-op payload through the SSH-forwarded loopback port.
+- No document uploaded yet; no provider cost/privacy approval beyond the
+  synthetic startup embedding probe. Existing chatbot services were untouched.
 
 ## ProxyLLM gateway probe (2026-11-20)
 
@@ -187,7 +193,8 @@ contracts, not guarantees made by this repository.
 The Gradio UI exposes provider URL, key, model and selector inputs under a
 **Runtime setup** panel. Apply sends them to `POST /config`; the API accepts
 them only when `RUNTIME_CONFIG_EDITABLE=true` and the request originates from
-loopback. Start the API with that flag only in a private SSH-forwarded session.
+loopback or a private Docker gateway address. Start the API with that flag only
+in a private SSH-forwarded session.
 Secrets stay in process memory and must be re-entered after a restart. Do not
 enable the endpoint while the API is publicly bound. Cloudflare rerank uses
 selector `cloudflare` with `RUNTIME_RERANK_BASE_URL` ending in `/ai/run`.
