@@ -180,3 +180,15 @@ embedding identity and readiness, then switch configuration. Never run
 `docker compose down -v`, delete bind mounts, or reset an existing index as an
 automatic repair. VPS lifetime and `/data` retention remain hosting-provider
 contracts, not guarantees made by this repository.
+
+
+## Runtime setup panel
+
+The Gradio UI exposes provider URL, key, model and selector inputs under a
+**Runtime setup** panel. Apply sends them to `POST /config`; the API accepts
+them only when `RUNTIME_CONFIG_EDITABLE=true` and the request originates from
+loopback. Start the API with that flag only in a private SSH-forwarded session.
+Secrets stay in process memory and must be re-entered after a restart. Do not
+enable the endpoint while the API is publicly bound. Cloudflare rerank uses
+selector `cloudflare` with `RUNTIME_RERANK_BASE_URL` ending in `/ai/run`.
+Rotate any key that has appeared in chat history before using it here.

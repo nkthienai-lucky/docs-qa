@@ -254,3 +254,34 @@ def test_identity_changes_when_local_path_prefix_changes():
     # Trailing slash is equivalent to no trailing slash.
     slash = Settings(_env_file=None, ollama_host="http://host.invalid/team-b/")
     assert b == runtime_index_identity(slash, embedder)
+
+
+def test_cloudflare_selector_requires_credentials_and_builds_adapter(monkeypatch):
+    from docsqa.runtime import (
+        RuntimeConfigurationError,
+        build_runtime_components,
+        validate_runtime_profile,
+    )
+    values = cloud_values() | {
+        "runtime_rerank_provider": "cloudflare",
+        "runtime_rerank_base_url": "https://api.cloudflare.com/client/v4/accounts/abc/ai/run",
+        "runtime_rerank_token": "secret",
+        "runtime_rerank_model": "@cf/baai/bge-reranker-base",
+    }
+    settings = Settings(_env_file=None, **values)
+    validate_runtime_profile(settings)
+    called = []
+    monkeypatch.setattr(
+        "docsqa.cloudflare_rerank.CloudflareReranker",
+        lambda **kwargs: called.append(kwargs) or "cf-ranker",
+    )
+    monkeypatch.setattr("docsqa.generation.OpenAICompatibleGenerator", lambda **kwargs: "chat")
+    monkeypatch.setattr("docsqa.embedding.OpenAICompatibleEmbedder", lambda **kwargs: "embed")
+    components = build_runtime_components(settings)
+    assert components.reranker == "cf-ranker"
+    assert called[0]["host"] == "https://api.cloudflare.com/client/v4/accounts/abc/ai/run"
+    assert called[0]["token"] == "secret"
+
+    bad = Settings(_env_file=None, **(values | {"runtime_rerank_base_url": None}))
+    with pytest.raises(RuntimeConfigurationError):
+        validate_runtime_profile(bad)

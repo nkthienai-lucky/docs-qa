@@ -47,10 +47,18 @@ def validate_runtime_profile(settings: Settings) -> None:
         settings.runtime_embedding_provider,
         settings.runtime_rerank_provider,
     )
-    if cloud and selectors != ("openai_compatible", "openai_compatible", "api"):
+    if cloud and selectors != (
+        "openai_compatible",
+        "openai_compatible",
+        "api",
+    ) and selectors != (
+        "openai_compatible",
+        "openai_compatible",
+        "cloudflare",
+    ):
         raise RuntimeConfigurationError("cloud requires three API providers")
     for side, selected in zip(("chat", "embedding", "rerank"), selectors):
-        if selected not in {"openai_compatible", "api"}:
+        if selected not in {"openai_compatible", "api", "cloudflare"}:
             continue
         for part in ("base_url", "token", "model"):
             value = getattr(settings, f"runtime_{side}_{part}")
@@ -66,8 +74,27 @@ def validate_runtime_profile(settings: Settings) -> None:
                 or any(ord(c) < 32 or ord(c) == 127 for c in value)
             ):
                 raise RuntimeConfigurationError(f"runtime_{side}_{part} is invalid")
-            if part == "base_url" and not _valid_url(value, cloud):
-                raise RuntimeConfigurationError(f"runtime_{side}_base_url is invalid")
+            if part == "base_url":
+                if selected == "cloudflare":
+                    from urllib.parse import urlsplit
+
+                    try:
+                        parsed = urlsplit(value)
+                        valid_cloudflare = (
+                            parsed.scheme == "https"
+                            and bool(parsed.hostname)
+                            and parsed.path.rstrip("/").endswith("/ai/run")
+                            and not parsed.query
+                            and not parsed.fragment
+                        )
+                    except ValueError:
+                        valid_cloudflare = False
+                    if not valid_cloudflare or (cloud and not value.startswith("https://")):
+                        raise RuntimeConfigurationError(
+                            f"runtime_{side}_base_url is invalid"
+                        )
+                elif not _valid_url(value, cloud):
+                    raise RuntimeConfigurationError(f"runtime_{side}_base_url is invalid")
     if cloud and not Path(settings.runtime_upload_dir).is_absolute():
         raise RuntimeConfigurationError("cloud upload path must be absolute")
 
@@ -113,6 +140,10 @@ def build_runtime_components(settings: Settings) -> RuntimeComponents:
         from .api_rerank import ApiReranker
 
         reranker = ApiReranker(**api_kwargs("rerank"))
+    elif settings.runtime_rerank_provider == "cloudflare":
+        from .cloudflare_rerank import CloudflareReranker
+
+        reranker = CloudflareReranker(**api_kwargs("rerank"))
     else:
         from .rerank import Reranker
 

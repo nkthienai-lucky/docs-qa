@@ -306,3 +306,16 @@ def test_ui_launch_uses_loopback_default() -> None:
         "inbrowser": False,
         "prevent_thread_lock": True,
     }
+
+
+def test_api_client_posts_runtime_config_without_echoing_secret():
+    calls = []
+    class Response:
+        def raise_for_status(self): pass
+        def json(self): return {"status": "configuration updated"}
+    class Transport:
+        def post(self, url, **kwargs): calls.append((url, kwargs)); return Response()
+    client = _ApiClient("http://api.test", transport=Transport())
+    assert client.configure({"runtime_chat_token": "sentinel"}) == {"status": "configuration updated"}
+    assert calls[0][0] == "http://api.test/config"
+    assert calls[0][1]["json"] == {"runtime_chat_token": "sentinel"}

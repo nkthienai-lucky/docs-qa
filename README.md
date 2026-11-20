@@ -92,8 +92,18 @@ See `.env.example` for the complete independent provider variables:
 - `RUNTIME_RERANK_BASE_URL`, `RUNTIME_RERANK_TOKEN`, `RUNTIME_RERANK_MODEL`
 - `RUNTIME_PROFILE=cloud`, `RUNTIME_GENERATION_PROVIDER=openai_compatible`,
   `RUNTIME_EMBEDDING_PROVIDER=openai_compatible`, `RUNTIME_RERANK_PROVIDER=api`
+  (or `cloudflare`, whose base URL ends in `/ai/run` and whose model is
+  `@cf/baai/bge-reranker-base`)
 - `RUNTIME_UPLOAD_DIR=/var/data/uploads`, `RUNTIME_API_TIMEOUT_S=30`
 - `RUNTIME_DEPLOYMENT_APPROVED=false` until separate approval
+
+The Gradio UI has a **Runtime setup** panel for API base URLs, keys, models
+and provider selectors. It calls `POST /config` on the connected API; tokens
+are never echoed in responses. This endpoint is disabled by default. Set
+`RUNTIME_CONFIG_EDITABLE=true` only when the API is bound to loopback and
+in-memory reconfiguration is intended. Changes are not persisted: they must be
+re-applied after a restart, and changing the embedding model requires a fresh
+compatible index. Never enable this endpoint on a public deployment.
 
 
 
@@ -107,8 +117,10 @@ Root hosts gain `/v1`; custom prefixes are preserved; recognized terminal
 Reranking supports one Cohere-style `/v1/rerank` **full-list** contract:
 `model/query/documents/top_n=len(candidates)` and complete unique
 `results[index,relevance_score]`, sorted locally. A provider returning only a
-partial top-N list is rejected. Confirm the selected provider's wire shape before
-production. Generation uses OpenAI-compatible chat completions; embeddings require
+partial top-N list is rejected. Cloudflare rerank instead posts `query` plus
+`contexts:[{text:...}]` to the model's `/ai/run/<model>` URL and requires a
+complete unique `result.response[{id,score}]` list.
+Generation uses OpenAI-compatible chat completions; embeddings require
 indexed responses and stable dimension. Never silently switch to Ollama or remove
 reranking when a provider fails.
 

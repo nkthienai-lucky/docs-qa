@@ -15,7 +15,7 @@ class Settings(BaseSettings):
     runtime_profile: RuntimeProfile = RuntimeProfile.LOCAL
     runtime_generation_provider: Literal["ollama", "openai_compatible"] = "ollama"
     runtime_embedding_provider: Literal["ollama", "openai_compatible"] = "ollama"
-    runtime_rerank_provider: Literal["local", "api"] = "local"
+    runtime_rerank_provider: Literal["local", "api", "cloudflare"] = "local"
     runtime_chat_base_url: SecretStr | None = None
     runtime_chat_token: SecretStr | None = None
     runtime_chat_model: str | None = None

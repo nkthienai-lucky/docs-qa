@@ -452,3 +452,59 @@ def test_runtime_captures_store_options_and_generation_k(monkeypatch, tmp_path):
     assert captured["kwargs"]["statement_timeout_ms"] == 2000
     assert app.state.pipeline.generation_k == 3
     assert app.state.runtime_index_validated is True
+
+
+def test_config_endpoint_requires_opt_in_and_never_echoes_secrets(tmp_path, monkeypatch):
+    from docsqa.api import create_app
+    pipeline = SimpleNamespace(retrievers={"v1": object()})
+    store = SimpleNamespace(close=lambda: None, check_ready=lambda: True)
+    calls = []
+    def configurator(payload):
+        calls.append(payload)
+        return {"runtime": "updated"}
+    monkeypatch.setenv("RUNTIME_CONFIG_EDITABLE", "false")
+    app = create_app(pipeline, store, tmp_path, configurator=configurator)
+    with TestClient(app) as client:
+        response = client.post("/config", json={"runtime_chat_token": "sentinel-secret"})
+        assert response.status_code == 403
+    monkeypatch.setenv("RUNTIME_CONFIG_EDITABLE", "true")
+    with TestClient(app, client=("127.0.0.1", 123)) as client:
+        response = client.post("/config", json={"runtime_chat_token": "sentinel-secret"})
+        assert response.status_code == 200
+        assert response.json() == {"status": "configuration updated"}
+        assert "sentinel-secret" not in response.text
+    assert calls[0]["runtime_chat_token"] == "sentinel-secret"
+
+
+def test_config_endpoint_rebuilds_runtime_and_closes_old_store(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from docsqa.api import build_runtime_app
+    from docsqa.settings import Settings
+    settings = Settings(_env_file=None, runtime_upload_dir=str(tmp_path))
+    stores = []
+    def fake_state(s):
+        class Store:
+            def __init__(self): self.closed = False
+            def close(self): self.closed = True
+            def check_ready(self): return True
+            def list_documents(self): return []
+        store = Store(); stores.append(store)
+        pipeline = SimpleNamespace(retrievers={"v1": SimpleNamespace(embedder=object())}, ask=lambda *a, **k: {})
+        return pipeline, store
+    monkeypatch.setattr("docsqa.api.build_runtime_state", fake_state)
+    app = build_runtime_app(settings)
+    original = app.state.store
+    with TestClient(app, client=("127.0.0.1", 123)) as client:
+        monkeypatch.setenv("RUNTIME_CONFIG_EDITABLE", "true")
+        response = client.post("/config", json={
+            "runtime_generation_provider": "openai_compatible",
+            "runtime_chat_base_url": "https://provider.invalid/v1",
+            "runtime_chat_token": "sentinel-key",
+            "runtime_chat_model": "model",
+        })
+        assert response.status_code == 200
+        assert "sentinel-key" not in response.text
+    assert original.closed
+    assert app.state.store is not original
+    assert len(stores) == 2

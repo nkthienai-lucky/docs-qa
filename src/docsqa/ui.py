@@ -260,6 +260,11 @@ class _ApiClient:
         response.raise_for_status()
         return response.json()
 
+    def configure(self, payload: dict[str, str]) -> dict[str, str]:
+        response = self._transport.post(f"{self.api_base}/config", json=payload)
+        response.raise_for_status()
+        return response.json()
+
     def ask(
         self, question: str, config: str, doc_ids: list[str] | None
     ) -> AnswerResponse:
@@ -358,7 +363,49 @@ def build_ui(api_base: str, client: object | None = None) -> gr.Blocks:
         ask_button = gr.Button("Ask", variant="primary")
         ask_status = gr.Textbox(label="Answer status", interactive=False)
 
-        gr.Markdown("## 3. Answer and sources")
+        gr.Markdown("## 3. Runtime setup (local API only)")
+        gr.Markdown(
+            "Configure API providers for this runtime. Values are sent only to the "
+            "connected API; tokens are never shown back. The API must be started with "
+            "`RUNTIME_CONFIG_EDITABLE=true` and reached over loopback."
+        )
+        with gr.Accordion("Provider URLs, keys and models", open=False):
+            with gr.Row():
+                gen_provider = gr.Dropdown(
+                    label="Generation provider",
+                    choices=["ollama", "openai_compatible"],
+                    value="ollama",
+                )
+                emb_provider = gr.Dropdown(
+                    label="Embedding provider",
+                    choices=["ollama", "openai_compatible"],
+                    value="ollama",
+                )
+                rerank_provider = gr.Dropdown(
+                    label="Rerank provider",
+                    choices=["local", "api", "cloudflare"],
+                    value="local",
+                )
+            with gr.Row():
+                chat_url = gr.Textbox(label="Chat base URL", type="password")
+                chat_token = gr.Textbox(label="Chat API key", type="password")
+                chat_model = gr.Textbox(label="Chat model")
+            with gr.Row():
+                emb_url = gr.Textbox(label="Embedding base URL", type="password")
+                emb_token = gr.Textbox(label="Embedding API key", type="password")
+                emb_model = gr.Textbox(label="Embedding model")
+            with gr.Row():
+                rank_url = gr.Textbox(label="Rerank base URL", type="password")
+                rank_token = gr.Textbox(label="Rerank API key", type="password")
+                rank_model = gr.Textbox(label="Rerank model")
+            query_instruction = gr.Textbox(
+                label="Embedding query instruction",
+                value="Given a web search query, retrieve relevant passages",
+            )
+            config_status = gr.Textbox(label="Runtime setup status", interactive=False)
+            apply_config = gr.Button("Apply runtime setup", variant="secondary")
+
+        gr.Markdown("## 4. Answer and sources")
         answer = gr.Textbox(label="Answer", lines=6, interactive=False)
         citation_state = gr.State([])
         citation_picker = gr.Radio(
@@ -426,6 +473,31 @@ def build_ui(api_base: str, client: object | None = None) -> gr.Blocks:
         ) -> str:
             return _selected_citation_detail(citations, selected)
 
+        def apply_runtime_setup(
+            gen, emb, rank, c_url, c_token, c_model,
+            e_url, e_token, e_model, r_url, r_token, r_model, instruction,
+        ) -> str:
+            payload = {
+                "runtime_generation_provider": gen,
+                "runtime_embedding_provider": emb,
+                "runtime_rerank_provider": rank,
+                "runtime_chat_base_url": c_url,
+                "runtime_chat_token": c_token,
+                "runtime_chat_model": c_model,
+                "runtime_embedding_base_url": e_url,
+                "runtime_embedding_token": e_token,
+                "runtime_embedding_model": e_model,
+                "runtime_rerank_base_url": r_url,
+                "runtime_rerank_token": r_token,
+                "runtime_rerank_model": r_model,
+                "runtime_embedding_query_instruction": instruction,
+            }
+            try:
+                api.configure(payload)
+                return "Runtime setup applied. Check /ready for index state."
+            except (ValueError, RuntimeError, OSError, http.client.HTTPException, urllib_error.URLError) as error:
+                return f"Runtime setup failed: {_safe_error(error)}"
+
         refresh_button.click(
             refresh_documents,
             outputs=[documents, document_status],
@@ -440,6 +512,17 @@ def build_ui(api_base: str, client: object | None = None) -> gr.Blocks:
             upload_document,
             inputs=[upload],
             outputs=[upload, documents, document_status, upload_status],
+            show_progress="full",
+        )
+        apply_config.click(
+            apply_runtime_setup,
+            inputs=[
+                gen_provider, emb_provider, rerank_provider,
+                chat_url, chat_token, chat_model,
+                emb_url, emb_token, emb_model,
+                rank_url, rank_token, rank_model, query_instruction,
+            ],
+            outputs=[config_status],
             show_progress="full",
         )
         ask_button.click(
