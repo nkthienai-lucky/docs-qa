@@ -1,4 +1,5 @@
 import os
+import shlex
 import subprocess
 import sys
 import tomllib
@@ -173,15 +174,75 @@ def test_container_cpu_image_contract():
     assert "USER docsqa" in docker
 
 
+def test_container_replaces_both_locked_torch_packages(tmp_path):
+    docker = (ROOT / "Dockerfile").read_text()
+    lock = tomllib.loads((ROOT / "uv.lock").read_text())
+    versions = {
+        p["name"]: p["version"]
+        for p in lock["package"]
+        if p["name"] in {"torch", "torchvision"}
+    }
+    install = next(
+        line for line in docker.splitlines() if "--torch-backend cpu" in line
+    )
+    for name, version in versions.items():
+        assert f"{name}=={version}" in shlex.split(install)
+    assert "--no-deps" in install
+
+    # Exercise the real export filter, including environment-marked requirements.
+    filtered = tmp_path / "locked.txt"
+    kept = ["pillow==12.0.0", "transformers==5.17.0"]
+    filtered.write_text(
+        "\n".join(
+            [
+                *kept,
+                "torch==2.15.0; sys_platform == 'linux'",
+                "torchvision==0.29.2",
+                "triton==3.7.0",
+                "nvidia-cublas-cu12==12.0",
+                "cuda-bindings==12.0",
+            ]
+        )
+    )
+    filter_line = next(line for line in docker.splitlines() if "python -c" in line)
+    args = shlex.split(filter_line.removesuffix("\\"))
+    code = args[args.index("-c") + 1].replace("/tmp/locked.txt", str(filtered))
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=10)
+    assert filtered.read_text().splitlines() == kept
+
+
+def test_container_smokes_pdf_image_import_and_cpu_nms():
+    docker = (ROOT / "Dockerfile").read_text()
+    runtime = docker.rsplit("FROM python:3.12-slim", 1)[1]
+    smoke = next(line for line in runtime.splitlines() if "AutoImageProcessor" in line)
+    assert "RUN " in smoke
+    assert "HF_HUB_OFFLINE=1" in smoke and "TRANSFORMERS_OFFLINE=1" in smoke
+    assert "from transformers import AutoImageProcessor" in smoke
+    assert "from torchvision.ops import nms" in smoke
+    assert "nms(" in smoke
+    assert "torch.__version__.endswith" in smoke
+    assert "torchvision.__version__.endswith" in smoke
+    assert runtime.index("COPY --from=dependencies") < runtime.index(smoke)
+
+
 def test_vps_compose_is_private_and_opt_in():
     import yaml
 
     config = yaml.safe_load((ROOT / "compose.vps.yaml").read_text())
     api = config["services"]["api"]
+    ui = config["services"]["ui"]
+    assert api["image"] == ui["image"] == "${DOCSQA_IMAGE:-docsqa-vps:ui}"
+    assert ui["environment"]["DOCSQA_UI_HOST"] == "0.0.0.0"
+    assert ui["ports"] == ["127.0.0.1:7860:7860"]
+    assert ui["env_file"] == api["env_file"] == [".env.vps"]
+    assert ui["profiles"] == ["runtime"]
     db = config["services"]["db"]
     assert api["ports"] == ["127.0.0.1:8001:8000"]
     assert api["profiles"] == ["runtime"]
-    assert api["environment"]["RUNTIME_DEPLOYMENT_APPROVED"] == "${RUNTIME_DEPLOYMENT_APPROVED:-false}"
+    assert (
+        api["environment"]["RUNTIME_DEPLOYMENT_APPROVED"]
+        == "${RUNTIME_DEPLOYMENT_APPROVED:-false}"
+    )
     assert api["environment"]["RUNTIME_UPLOAD_DIR"] == "/var/data/uploads"
     assert "ports" not in db
     assert api["depends_on"]["db"]["condition"] == "service_healthy"

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import http.client
+import ipaddress
 import json
 import os
+import re
 import secrets
 from html import escape
 from pathlib import Path
@@ -161,8 +163,7 @@ class _UrllibResponse:
     def raise_for_status(self) -> None:
         status = getattr(self._response, "status", 200)
         if status >= 400:
-            detail = self._response.read().decode("utf-8", errors="replace")
-            raise RuntimeError(f"HTTP {status}: {detail}")
+            raise RuntimeError(f"HTTP {status}")
 
     def json(self) -> Any:
         return json.loads(self._response.read().decode("utf-8"))
@@ -178,8 +179,7 @@ class _UrllibTransport:
         try:
             response = urllib_request.urlopen(request, timeout=self.timeout)
         except urllib_error.HTTPError as error:
-            detail = error.read().decode("utf-8", errors="replace")
-            raise RuntimeError(f"HTTP {error.code}: {detail}") from error
+            raise RuntimeError(f"HTTP {error.code}") from None
         return _UrllibResponse(response)
 
     def get(self, url: str) -> _Response:
@@ -225,7 +225,8 @@ class _UrllibTransport:
         if "json" in kwargs:
             body = json.dumps(kwargs["json"]).encode("utf-8")
             request = urllib_request.Request(
-                url, data=body, headers={"Content-Type": "application/json"}
+                url, data=body,
+                headers={**kwargs.get("headers", {}), "Content-Type": "application/json"},
             )
             return self._send(request)
 
@@ -261,7 +262,11 @@ class _ApiClient:
         return response.json()
 
     def configure(self, payload: dict[str, str]) -> dict[str, str]:
-        response = self._transport.post(f"{self.api_base}/config", json=payload)
+        token = os.environ.get("DOCSQA_ADMIN_TOKEN", "")
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        response = self._transport.post(
+            f"{self.api_base}/config", json=payload, headers=headers
+        )
         response.raise_for_status()
         return response.json()
 
@@ -366,8 +371,9 @@ def build_ui(api_base: str, client: object | None = None) -> gr.Blocks:
         gr.Markdown("## 3. Runtime setup (local API only)")
         gr.Markdown(
             "Configure API providers for this runtime. Values are sent only to the "
-            "connected API; tokens are never shown back. The API must be started with "
-            "`RUNTIME_CONFIG_EDITABLE=true` and reached over loopback."
+            "connected API; keys are cleared after a successful apply. The API needs "
+            "`RUNTIME_CONFIG_EDITABLE=true` and a server-side `DOCSQA_ADMIN_TOKEN`. "
+            "Keep both services behind private, authenticated access."
         )
         with gr.Accordion("Provider URLs, keys and models", open=False):
             with gr.Row():
@@ -476,7 +482,7 @@ def build_ui(api_base: str, client: object | None = None) -> gr.Blocks:
         def apply_runtime_setup(
             gen, emb, rank, c_url, c_token, c_model,
             e_url, e_token, e_model, r_url, r_token, r_model, instruction,
-        ) -> str:
+        ) -> tuple[str, Any, Any, Any]:
             payload = {
                 "runtime_generation_provider": gen,
                 "runtime_embedding_provider": emb,
@@ -494,9 +500,12 @@ def build_ui(api_base: str, client: object | None = None) -> gr.Blocks:
             }
             try:
                 api.configure(payload)
-                return "Runtime setup applied. Check /ready for index state."
+                return "Runtime setup applied. Check /ready for index state.", "", "", ""
             except (ValueError, RuntimeError, OSError, http.client.HTTPException, urllib_error.URLError) as error:
-                return f"Runtime setup failed: {_safe_error(error)}"
+                return (
+                    f"Runtime setup failed: {_safe_error(error)}",
+                    gr.update(), gr.update(), gr.update(),
+                )
 
         refresh_button.click(
             refresh_documents,
@@ -522,7 +531,7 @@ def build_ui(api_base: str, client: object | None = None) -> gr.Blocks:
                 emb_url, emb_token, emb_model,
                 rank_url, rank_token, rank_model, query_instruction,
             ],
-            outputs=[config_status],
+            outputs=[config_status, chat_token, emb_token, rank_token],
             show_progress="full",
         )
         ask_button.click(
@@ -547,10 +556,17 @@ def build_ui(api_base: str, client: object | None = None) -> gr.Blocks:
 
 
 def serve_ui() -> Any:
-    """Launch the UI using the configured local API base URL."""
+    """Launch the UI using the configured local API base URL and auth."""
     api_base = os.environ.get("DOCSQA_API_BASE", "http://127.0.0.1:8000")
+    username = os.environ.get("DOCSQA_UI_USERNAME")
+    admin_token = os.environ.get("DOCSQA_UI_ADMIN_TOKEN")
+    if bool(username) != bool(admin_token):
+        raise RuntimeError(
+            "both DOCSQA_UI_USERNAME and DOCSQA_UI_ADMIN_TOKEN must be set together"
+        )
+    auth = (username, admin_token) if username and admin_token else None
     app = build_ui(api_base)
-    return launch_ui(app, port=7860)
+    return launch_ui(app, port=7860, auth=auth)
 
 
 def launch_ui(
@@ -559,11 +575,29 @@ def launch_ui(
     port: int = 7860,
     inbrowser: bool = False,
     prevent_thread_lock: bool = False,
+    auth: tuple[str, str] | None = None,
 ) -> Any:
-    """Launch a UI on loopback unless the caller explicitly changes the port."""
-    return app.launch(
-        server_name="127.0.0.1",
-        server_port=port,
-        inbrowser=inbrowser,
-        prevent_thread_lock=prevent_thread_lock,
-    )
+    """Launch with a validated bind host (loopback by default) and optional auth."""
+    host = os.environ.get("DOCSQA_UI_HOST", "127.0.0.1")
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        if (
+            len(host) > 253
+            or not re.fullmatch(
+                r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+                r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*",
+                host,
+            )
+            or re.fullmatch(r"[0-9.]+", host)
+        ):
+            raise ValueError("DOCSQA_UI_HOST must be an IP address or hostname") from None
+    launch_kwargs = {
+        "server_name": host,
+        "server_port": port,
+        "inbrowser": inbrowser,
+        "prevent_thread_lock": prevent_thread_lock,
+    }
+    if auth is not None:
+        launch_kwargs["auth"] = auth
+    return app.launch(**launch_kwargs)

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from contextlib import suppress
 from dataclasses import dataclass
+from functools import wraps
+from threading import RLock
 
 import psycopg
 
@@ -99,6 +102,26 @@ def _schema_matches(conn, dim: int) -> bool:
     return pks == (1, 1)
 
 
+def _serialized(operation):
+    @wraps(operation)
+    def locked(self, *args, **kwargs):
+        # psycopg serializes statements, not entire transactions.
+        with self._lock:
+            try:
+                return operation(self, *args, **kwargs)
+            except psycopg.Error as exc:
+                conn = self._conn
+                if conn is not None and (
+                    isinstance(exc, (psycopg.OperationalError, psycopg.InterfaceError))
+                    or getattr(conn, "closed", False)
+                    or getattr(conn, "broken", False)
+                ):
+                    self._discard_connection()
+                # A failed commit may already have succeeded server-side. Never replay.
+                raise
+    return locked
+
+
 class VectorStore:
     """pgvector-backed chunk store with cosine-similarity search."""
 
@@ -119,8 +142,10 @@ class VectorStore:
             )
         self.database_url = database_url
         self.embedder_meta = embedder_meta
+        self._lock = RLock()
         self._conn: psycopg.Connection | None = None
 
+    @_serialized
     def ensure_schema(self) -> None:
         dim = self.embedder_meta.dim
         if not isinstance(dim, int) or isinstance(dim, bool):
@@ -226,6 +251,7 @@ class VectorStore:
                 "ON chunks USING hnsw (embedding vector_cosine_ops)"
             )
 
+    @_serialized
     def upsert_document(
         self,
         doc_id: str,
@@ -278,6 +304,7 @@ class VectorStore:
                 )
         return len(chunks)
 
+    @_serialized
     def search_vector(
         self,
         qvec: list[float],
@@ -321,6 +348,7 @@ class VectorStore:
             for row in rows
         ]
 
+    @_serialized
     def all_chunks(self, doc_ids: list[str] | None = None) -> list[Chunk]:
         params: dict[str, object] = {}
         where = ""
@@ -328,16 +356,16 @@ class VectorStore:
             where = "WHERE doc_id = ANY(%(doc_ids)s)"
             params["doc_ids"] = doc_ids
         conn = self._connection()
-        rows = conn.execute(
-            f"""
-            SELECT {_CHUNK_COLUMNS}
-            FROM chunks
-            {where}
-            ORDER BY doc_id, ordinal
-            """,
-            params,
-        ).fetchall()
-        conn.commit()
+        with conn.transaction():
+            rows = conn.execute(
+                f"""
+                SELECT {_CHUNK_COLUMNS}
+                FROM chunks
+                {where}
+                ORDER BY doc_id, ordinal
+                """,
+                params,
+            ).fetchall()
         return [
             Chunk(
                 chunk_id=row[0],
@@ -351,20 +379,44 @@ class VectorStore:
             for row in rows
         ]
 
+    @_serialized
     def list_documents(self) -> list[DocumentInfo]:
         conn = self._connection()
-        rows = conn.execute(
-            "SELECT doc_id, source, chunk_count FROM documents ORDER BY doc_id"
-        ).fetchall()
-        conn.commit()
+        with conn.transaction():
+            rows = conn.execute(
+                "SELECT doc_id, source, chunk_count FROM documents ORDER BY doc_id"
+            ).fetchall()
         return [DocumentInfo(*row) for row in rows]
 
+    @_serialized
+    def bm25_snapshot(
+        self, doc_ids: list[str] | None = None
+    ) -> tuple[list[Chunk], tuple[tuple[str, int], ...]]:
+        """Read chunks and document signature from one PostgreSQL snapshot."""
+        conn = self._connection()
+        params = {} if doc_ids is None else {"doc_ids": doc_ids}
+        where = "" if doc_ids is None else "WHERE doc_id = ANY(%(doc_ids)s)"
+        with conn.transaction():
+            # READ COMMITTED would allow another connection's commit between SELECTs.
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            rows = conn.execute(
+                f"SELECT {_CHUNK_COLUMNS} FROM chunks {where} ORDER BY doc_id, ordinal",
+                params,
+            ).fetchall()
+            signature = conn.execute(
+                f"SELECT doc_id, chunk_count FROM documents {where} ORDER BY doc_id",
+                params,
+            ).fetchall()
+        return [Chunk(*row) for row in rows], tuple(signature)
+
+    @_serialized
     def delete_document(self, doc_id: str) -> None:
         conn = self._connection()
         with conn.transaction():
             conn.execute("DELETE FROM chunks WHERE doc_id = %s", (doc_id,))
             conn.execute("DELETE FROM documents WHERE doc_id = %s", (doc_id,))
 
+    @_serialized
     def check_ready(self) -> bool:
         # Dedicated short-lived connection: readiness must not join a request
         # transaction or keep reusing a connection broken by a DB restart.
@@ -378,12 +430,22 @@ class VectorStore:
             if conn is not None:
                 conn.close()
 
+    @_serialized
     def close(self) -> None:
-        if self._conn is not None:
-            self._conn.close()
-            self._conn = None
+        self._discard_connection()
 
+    def _discard_connection(self) -> None:
+        conn, self._conn = self._conn, None
+        if conn is not None:
+            with suppress(psycopg.Error):
+                conn.close()
+
+    @_serialized
     def _connection(self) -> psycopg.Connection:
+        if self._conn is not None and (
+            getattr(self._conn, "closed", False) or getattr(self._conn, "broken", False)
+        ):
+            self._discard_connection()
         if self._conn is None:
             self._conn = psycopg.connect(self.database_url, **self.connect_options)
         return self._conn

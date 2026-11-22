@@ -8,7 +8,7 @@ A local, handwritten document-question-answering project with page-aware citatio
 - Runtime/API/UI default retrieval is **V2a (dense candidates + cross-encoder reranking)**, predeclared from dev tuning with the primary judge before held-out execution. Explicit `config="v1"`, `v2b`, or `v2b_norerank` remains supported for comparison and compatibility.
 - The final evaluation report is [eval/protocol-v2/report-final-rerun-gpu-api/](eval/protocol-v2/report-final-rerun-gpu-api/). It is a full rerun after an interrupted held-out attempt, not a pristine first-pass held-out run; this limitation is recorded in the report and ledger.
 - Stage 3 verification: full GPU rerun 80/80 results, API judge 72/72 in-scope samples, `166 passed`, Ruff clean, and `git diff --check` clean.
-- Runtime deployment now targets the VPS with Docker Compose: see [VPS operations](docs/deployment-vps.md). The CPU image is built and the private database is healthy; API startup awaits runtime provider configuration. No public production deployment is claimed.
+- Runtime deployment now targets the VPS with Docker Compose: see [VPS operations](docs/deployment-vps.md). The CPU image is built and the private database is healthy; API startup awaits runtime provider configuration. The Gradio UI is a separate private loopback service using the same image. No public production deployment is claimed.
 
 ## Architecture
 
@@ -37,7 +37,7 @@ uv run pytest -q
 uv run docsqa-ui
 ```
 
-The API can be started with `uv run python -c 'from docsqa.api import serve; serve()'`; it binds to `127.0.0.1:8000`. Gradio binds to `127.0.0.1:7860`. Never change these bind addresses to `0.0.0.0` without an explicit security review and authenticated deployment design.
+The API can be started with `uv run python -c 'from docsqa.api import serve; serve()'`; by default it binds to `127.0.0.1:8000`, and Gradio defaults to `127.0.0.1:7860`. The explicit container-only wildcard bind and required loopback host publications are described below. Never expose either service publicly without an explicit security review and authenticated deployment design.
 
 ## Evaluation protocol
 
@@ -71,8 +71,20 @@ The selected deployment target is the **VPS**, using `compose.vps.yaml`; see
 Runtime infrastructure is **not deployment authorization**. The Render template
 is retained as an alternative; no public deployment or real-provider smoke is certified. V2a still
 means dense retrieval plus reranking (external reranking in cloud); all four
-retrieval modes and top-1 generation context remain available. UI remains local:
-`DOCSQA_API_BASE` points the loopback Gradio client at the separately approved API.
+retrieval modes and top-1 generation context remain available. UI remains private: `DOCSQA_API_BASE` points the containerized Gradio client to
+`http://api:8000`, while the UI itself publishes only loopback port `7860`.
+`DOCSQA_UI_HOST` defaults to `127.0.0.1` and accepts an IP address or hostname
+(not a URL or host:port); Compose sets it to `0.0.0.0` inside the container
+without changing the loopback host publication. Both Compose host publications must remain loopback-only:
+UI `127.0.0.1:7860:7860` and API `127.0.0.1:8001:8000`.
+The container wildcard bind is not permission for public host exposure.
+Never expose either host port publicly without authenticated ingress, TLS,
+rate limits, size/concurrency controls, quota/budget limits and an explicit security review.
+Both runtime services use
+`${DOCSQA_IMAGE:-docsqa-vps:ui}`; set `DOCSQA_IMAGE` to override the image.
+Set `DOCSQA_UI_USERNAME` and `DOCSQA_UI_ADMIN_TOKEN` only in the private
+Compose environment; the launcher reads them server-side. These protect the UI
+login, not general API access; the API host publication remains loopback-only.
 
 Start the API with `uv run docsqa-api` (local default `127.0.0.1:8000`), or use
 `uv run uvicorn docsqa.serve:create_runtime_app --factory --host 127.0.0.1 --port 8000`
@@ -98,10 +110,15 @@ See `.env.example` for the complete independent provider variables:
 - `RUNTIME_DEPLOYMENT_APPROVED=false` until separate approval
 
 The Gradio UI has a **Runtime setup** panel for API base URLs, keys, models
-and provider selectors. It calls `POST /config` on the connected API; tokens
-are never echoed in responses. This endpoint is disabled by default. Set
-`RUNTIME_CONFIG_EDITABLE=true` only when the API is bound to loopback and
-in-memory reconfiguration is intended. Changes are not persisted: they must be
+and provider selectors. It calls `POST /config` on the connected API. This
+endpoint is disabled by default and requires `RUNTIME_CONFIG_EDITABLE=true`
+plus a nonempty `DOCSQA_ADMIN_TOKEN`. Set the same admin token in the API and
+UI server environments (private `.env.vps` for Compose); the UI sends it only
+as a server-to-server bearer header, never as a browser field or payload value.
+This token is separate from `DOCSQA_UI_ADMIN_TOKEN` (the Gradio login password).
+Keep both services private. Provider key inputs clear after successful apply;
+HTTP failures show only a status code, not upstream response bodies.
+Changes are not persisted: they must be
 re-applied after a restart, and changing the embedding model requires a fresh
 compatible index. Never enable this endpoint on a public deployment.
 

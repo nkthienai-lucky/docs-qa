@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import itertools
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from functools import wraps
+from threading import RLock
 
 from rank_bm25 import BM25Okapi
 
@@ -50,6 +52,23 @@ class _EmptyBM25:
         return []
 
 
+def _serialized(operation):
+    @wraps(operation)
+    def locked(self, *args, **kwargs):
+        with self._lock:
+            return operation(self, *args, **kwargs)
+    return locked
+
+
+def _document_signature(store, doc_ids):
+    selected = set(doc_ids) if doc_ids is not None else None
+    return tuple(sorted(
+        (document.doc_id, document.chunk_count)
+        for document in store.list_documents()
+        if selected is None or document.doc_id in selected
+    ))
+
+
 @dataclass
 class BM25Index:
     """Lexical index over a fixed chunk set, backed by ``rank_bm25``.
@@ -63,8 +82,9 @@ class BM25Index:
     chunks: list[Chunk]
     chunk_ids: list[str]
     tokenized_corpus: list[list[str]]
-    bm25: BM25Okapi
+    bm25: BM25Okapi | _EmptyBM25
     _store_signature: tuple[tuple[str, int], ...] | None = None
+    _lock: object = field(default_factory=RLock, init=False, repr=False, compare=False)
 
     @classmethod
     def build(cls, chunks: list[Chunk]) -> BM25Index:
@@ -82,41 +102,41 @@ class BM25Index:
         cls, store, doc_ids: list[str] | None = None
     ) -> BM25Index:
         """Build an index snapshot from a store and remember its doc signature."""
-        chunks = store.all_chunks(doc_ids)
+        if hasattr(store, "bm25_snapshot"):
+            chunks, signature = store.bm25_snapshot(doc_ids)
+        else:
+            # Compatibility for simple in-memory store adapters.
+            chunks = store.all_chunks(doc_ids)
+            signature = _document_signature(store, doc_ids)
         index = cls.build(chunks)
-        docs = store.list_documents()
-        selected = set(doc_ids) if doc_ids is not None else None
-        index._store_signature = tuple(
-            sorted(
-                (document.doc_id, document.chunk_count)
-                for document in docs
-                if selected is None or document.doc_id in selected
-            )
-        )
+        index._store_signature = signature
         return index
 
+    @_serialized
     def refresh_from_store(
         self, store, doc_ids: list[str] | None = None
     ) -> BM25Index:
         """Rebuild and replace this index if the selected document set changed."""
-        docs = store.list_documents()
-        selected = set(doc_ids) if doc_ids is not None else None
-        signature = tuple(
-            sorted(
-                (document.doc_id, document.chunk_count)
-                for document in docs
-                if selected is None or document.doc_id in selected
-            )
-        )
-        if signature != self._store_signature:
+        if hasattr(store, "bm25_snapshot"):
+            chunks, signature = store.bm25_snapshot(doc_ids)
+            # Counts alone cannot detect a same-size re-upsert. Compare content too.
+            if signature == self._store_signature and chunks == self.chunks:
+                return self
+            replacement = type(self).build(chunks)
+            replacement._store_signature = signature
+        else:
+            signature = _document_signature(store, doc_ids)
+            if signature == self._store_signature:
+                return self
             replacement = type(self).from_store(store, doc_ids)
-            self.chunks = replacement.chunks
-            self.chunk_ids = replacement.chunk_ids
-            self.tokenized_corpus = replacement.tokenized_corpus
-            self.bm25 = replacement.bm25
-            self._store_signature = replacement._store_signature
+        self.chunks = replacement.chunks
+        self.chunk_ids = replacement.chunk_ids
+        self.tokenized_corpus = replacement.tokenized_corpus
+        self.bm25 = replacement.bm25
+        self._store_signature = replacement._store_signature
         return self
 
+    @_serialized
     def search(self, query: str, k: int) -> list[tuple[str, float]]:
         """Return the top-k ``(chunk_id, bm25_score)`` for the query."""
         if k <= 0 or not self.chunk_ids:
@@ -128,6 +148,7 @@ class BM25Index:
         )
         return ranked[:k]
 
+    @_serialized
     def search_filtered(
         self, query: str, k: int, doc_ids: list[str] | None = None
     ) -> list[tuple[str, float]]:

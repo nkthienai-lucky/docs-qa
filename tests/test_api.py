@@ -455,6 +455,7 @@ def test_runtime_captures_store_options_and_generation_k(monkeypatch, tmp_path):
 
 
 def test_config_endpoint_requires_opt_in_and_never_echoes_secrets(tmp_path, monkeypatch):
+    monkeypatch.setenv("DOCSQA_ADMIN_TOKEN", "test-admin")
     from docsqa.api import create_app
     pipeline = SimpleNamespace(retrievers={"v1": object()})
     store = SimpleNamespace(close=lambda: None, check_ready=lambda: True)
@@ -469,7 +470,8 @@ def test_config_endpoint_requires_opt_in_and_never_echoes_secrets(tmp_path, monk
         assert response.status_code == 403
     monkeypatch.setenv("RUNTIME_CONFIG_EDITABLE", "true")
     with TestClient(app, client=("127.0.0.1", 123)) as client:
-        response = client.post("/config", json={"runtime_chat_token": "sentinel-secret"})
+        response = client.post("/config", json={"runtime_chat_token": "sentinel-secret"},
+                               headers={"Authorization": "Bearer test-admin"})
         assert response.status_code == 200
         assert response.json() == {"status": "configuration updated"}
         assert "sentinel-secret" not in response.text
@@ -477,6 +479,7 @@ def test_config_endpoint_requires_opt_in_and_never_echoes_secrets(tmp_path, monk
 
 
 def test_config_endpoint_rebuilds_runtime_and_closes_old_store(tmp_path, monkeypatch):
+    monkeypatch.setenv("DOCSQA_ADMIN_TOKEN", "test-admin")
     from fastapi.testclient import TestClient
 
     from docsqa.api import build_runtime_app
@@ -502,7 +505,7 @@ def test_config_endpoint_rebuilds_runtime_and_closes_old_store(tmp_path, monkeyp
             "runtime_chat_base_url": "https://provider.invalid/v1",
             "runtime_chat_token": "sentinel-key",
             "runtime_chat_model": "model",
-        })
+        }, headers={"Authorization": "Bearer test-admin"})
         assert response.status_code == 200
         assert "sentinel-key" not in response.text
     assert original.closed
@@ -511,6 +514,7 @@ def test_config_endpoint_rebuilds_runtime_and_closes_old_store(tmp_path, monkeyp
 
 
 def test_config_endpoint_allows_private_gateway_but_not_public_client(tmp_path, monkeypatch):
+    monkeypatch.setenv("DOCSQA_ADMIN_TOKEN", "test-admin")
     from fastapi.testclient import TestClient
 
     from docsqa.api import create_app
@@ -519,6 +523,6 @@ def test_config_endpoint_allows_private_gateway_but_not_public_client(tmp_path, 
     app = create_app(pipeline, store, tmp_path, configurator=lambda payload: None)
     monkeypatch.setenv("RUNTIME_CONFIG_EDITABLE", "true")
     with TestClient(app, client=("172.18.0.1", 123)) as client:
-        assert client.post("/config", json={}).status_code == 200
+        assert client.post("/config", json={}, headers={"Authorization": "Bearer test-admin"}).status_code == 200
     with TestClient(app, client=("8.8.8.8", 123)) as client:
-        assert client.post("/config", json={}).status_code == 403
+        assert client.post("/config", json={}, headers={"Authorization": "Bearer test-admin"}).status_code == 403

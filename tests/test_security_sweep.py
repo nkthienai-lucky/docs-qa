@@ -4,6 +4,8 @@ import ast
 import os
 from pathlib import Path
 
+import yaml
+
 from docsqa.api import HOST
 from docsqa.eval.runlog import assert_no_secrets
 from docsqa.generation import ABSTAIN
@@ -40,6 +42,7 @@ def test_repo_and_results_contain_no_runtime_token_value_or_gateway_host():
 
 
 def test_services_bind_loopback(monkeypatch):
+    monkeypatch.delenv("DOCSQA_UI_HOST", raising=False)
     assert HOST == "127.0.0.1"
     captured = {}
 
@@ -99,8 +102,10 @@ def test_web_and_core_modules_do_not_import_frameworks():
         assert not any(name.startswith("docsqa.eval") for name in imported)
 
 
-def test_serve_functions_bind_only_to_loopback(monkeypatch):
-    from docsqa import ui
+def test_serve_functions_default_to_loopback_with_private_container_override(monkeypatch):
+    from docsqa import api, serve, ui
+    from docsqa.serve import resolve_bind
+    from docsqa.settings import Settings
 
     captured = {}
 
@@ -110,28 +115,34 @@ def test_serve_functions_bind_only_to_loopback(monkeypatch):
             return kwargs
 
     monkeypatch.setattr(ui, "build_ui", lambda api_base: FakeApp())
+    monkeypatch.delenv("DOCSQA_UI_HOST", raising=False)
+    monkeypatch.delenv("DOCSQA_UI_USERNAME", raising=False)
+    monkeypatch.delenv("DOCSQA_UI_ADMIN_TOKEN", raising=False)
     monkeypatch.setenv("DOCSQA_API_BASE", "http://127.0.0.1:8000")
     ui.serve_ui()
     assert captured["server_name"] == "127.0.0.1"
-
-    from docsqa import api
-
-    source = (ROOT / "src/docsqa/api.py").read_text(encoding="utf-8")
-    assert "from .serve import main" in source
+    assert captured["server_port"] == 7860
     assert api.HOST == "127.0.0.1"
-    assert 'server_name="127.0.0.1"' in (ROOT / "src/docsqa/ui.py").read_text(
-        encoding="utf-8"
+    assert resolve_bind(Settings(_env_file=None, runtime_profile="local"), {}) == (
+        "127.0.0.1",
+        8000,
     )
-    # The compose/service policy is documented, not overridden by these apps.
-    assert "bound to `127.0.0.1`" in (ROOT / "README.md").read_text(encoding="utf-8")
-    import inspect
 
-    assert "main()" in inspect.getsource(api.serve)
-    from docsqa.serve import resolve_bind
-    from docsqa.settings import Settings
+    entrypoint_calls = []
+    monkeypatch.setattr(serve, "main", lambda: entrypoint_calls.append(True))
+    api.serve()
+    assert entrypoint_calls == [True]
 
-    assert resolve_bind(Settings(_env_file=None), {}) == ("127.0.0.1", 8000)
-    assert "127.0.0.1" in inspect.getsource(ui.launch_ui)
+    # A wildcard container bind is explicit; neither host publication may be public.
+    services = yaml.safe_load((ROOT / "compose.vps.yaml").read_text())["services"]
+    assert services["ui"]["environment"]["DOCSQA_UI_HOST"] == "0.0.0.0"
+    assert services["ui"]["ports"] == ["127.0.0.1:7860:7860"]
+    assert services["api"]["ports"] == ["127.0.0.1:8001:8000"]
+    monkeypatch.setenv("DOCSQA_UI_HOST", "0.0.0.0")
+    monkeypatch.setenv("DOCSQA_API_BASE", "http://api:8000")
+    ui.serve_ui()
+    assert captured["server_name"] == "0.0.0.0"
+    assert captured["server_port"] == 7860
 
 
 def test_stage3_docs_record_v2a_default_and_local_waiver():
@@ -160,7 +171,14 @@ def test_runtime_docs_security_boundary():
         "auth",
         "rate limit",
         "retention",
-        "UI remains local",
+        "UI remains private",
+        "`DOCSQA_UI_HOST` defaults to `127.0.0.1`",
+        "Compose sets it to `0.0.0.0` inside the container",
+        "host publications must remain loopback-only",
+        "`127.0.0.1:7860:7860`",
+        "`127.0.0.1:8001:8000`",
+        "Never expose either host port publicly without",
+        "security review",
         "not deployment authorization",
     ]:
         assert required in readme

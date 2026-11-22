@@ -3,22 +3,52 @@
 The selected target is Docker Compose on the VPS, not Render. The checked-in
 Render template is an optional legacy alternative, not the active deployment.
 
-## Current rollout (2026-11-20)
+## Current rollout (2026-11-22)
 
-- `docsqa-vps:ui` is built and running as `docsqa-api-1`, published only at
-  `127.0.0.1:8001`. `/health` and `/ready` both return 200 with
-  `config/index/database validated` and `providers configured`.
+Verified private deployment uses `DOCSQA_IMAGE=docsqa-vps:production-cpu`.
+API, Gradio UI and PostgreSQL are healthy. A synthetic one-page native-text
+PDF was parsed in 23.67 seconds, embedded, and answered correctly by V1, V2a
+and V2b with page-1 citations. After API restart, deduplicated upload and all
+three answers passed again. No held-out evaluation or private corpus was used.
+
+Gradio login and authenticated configuration rebuild were tested; missing
+admin credentials were rejected and admin secrets were absent from browser
+configuration. Runtime UI changes remain process-local and disappear on restart;
+operator changes to private `.env.vps` remain the durable configuration source.
+This is private single-process operation, not a public multi-tenant release.
+Public TLS/authenticated ingress, rate/budget controls, a backup restore drill,
+large-PDF resource testing and isolated PostgreSQL integration tests remain gates.
+The API itself has no general user authentication: never expose it publicly.
+
+CPU Torch and Torchvision must both use matching CPU wheels. Real ingestion
+found a broken non-CPU Torchvision distribution; the active image replaces it
+with `0.29.2+cpu` alongside Torch `2.15.0+cpu`. The Dockerfile now checks image
+processor import and executes the NMS operator before accepting a new image.
+The active layered image retains the original large dependency base; this is
+not a dependency-size reduction. Root free space was 3.6 GB; `/data` 14 GB.
+Observed post-smoke memory was approximately API 417 MiB, UI 109 MiB, DB 51 MiB;
+these are idle snapshots, not peak parser memory.
+Pre-change backup: `/data/docsqa/backups/docsqa-before-production-hardening.dump`.
+
+- The checked-in API and UI services default to `docsqa-vps:ui`, the existing
+  VPS UI tag; override both with `DOCSQA_IMAGE` in private `.env.vps`. This
+  configuration change does not certify a new rollout. The API publishes only
+  `127.0.0.1:8001`; the separate Gradio UI publishes only `127.0.0.1:7860`.
+  Both are private loopback endpoints; no public rollout is claimed.
 - `docsqa-db-1` is healthy on the internal Compose network with no published
   database port. Pre-start backup: `/data/docsqa/backups/docsqa-before-cloudflare.dump`.
-- Providers: Cloudflare chat `@cf/qwen/qwen2.5-coder-32b-instruct`, embedding
-  `@cf/baai/bge-m3` (1024 dimensions), rerank `@cf/baai/bge-reranker-base`
-  via selector `cloudflare`. Account ID/token are only in private `.env.vps`.
-  **Rotate the token that appeared in chat and update `.env.vps`.**
-- `RUNTIME_DEPLOYMENT_APPROVED=true` and `RUNTIME_CONFIG_EDITABLE=true` in the
-  private env for loopback/private-gateway use only. The config endpoint was
-  verified with a no-op payload through the SSH-forwarded loopback port.
-- No document uploaded yet; no provider cost/privacy approval beyond the
-  synthetic startup embedding probe. Existing chatbot services were untouched.
+- Provider credentials belong only in the private `.env.vps` file. Do not put
+  credentials, tokens, or token-bearing URLs in this document or command history.
+  Rotate any credential that has been exposed outside the private environment.
+- `RUNTIME_DEPLOYMENT_APPROVED=true` and `RUNTIME_CONFIG_EDITABLE=true` should
+  remain private-operator settings. The UI login is configured server-side with
+  `DOCSQA_UI_USERNAME` and `DOCSQA_UI_ADMIN_TOKEN`; neither is sent as a UI
+  input or committed to the repository. Runtime setup additionally requires
+  `DOCSQA_ADMIN_TOKEN` shared by the API and UI server environments; the UI
+  attaches it as a server-to-server bearer header for `POST /config` only.
+  It is separate from the UI login password and never becomes a browser field.
+- No document upload or provider-cost/privacy approval is implied by this file.
+  Existing chatbot services remain outside this Compose project.
 
 ## ProxyLLM gateway probe (2026-11-20)
 
@@ -30,9 +60,11 @@ The API reference documents `POST /v1/chat/completions` with Bearer auth only.
 Direct unauthenticated POST probes returned 404 for both `/v1/embeddings` and
 `/v1/rerank`; no Cohere-style rerank or OpenAI-compatible embedding endpoint is
 documented. Therefore this gateway **cannot cover all three runtime roles** as
-the current application requires. A minimal chat request with the supplied test
-key returned HTTP 401 Unauthorized; the key may have expired or been revoked,
-and it must be treated as compromised because it was shared in chat. No corpus
+the current application requires without separately verified endpoint support.
+Correction: the previous 401 probe did not establish validity of the supplied
+key because the probe could have used an empty environment value. No claim
+about that key's validity is supported. Treat pasted credentials as exposed
+and rotate them. No corpus
 text was sent to the gateway.
 
 Consequence: ProxyLLM can be considered only for chat/generation (after a valid
@@ -148,21 +180,29 @@ network/cost approval. Do not use held-out evaluation as a deployment smoke.
 
 ## Private access
 
-The API publishes **only `127.0.0.1:8001`** on the VPS. Use SSH forwarding:
+The API and Gradio UI publish **only loopback ports** on the VPS:
+`127.0.0.1:8001` for the API and `127.0.0.1:7860` for the UI. Use SSH
+port forwarding or an already-authenticated private gateway. For example, from
+a trusted workstation, forward the UI port with:
 
 ```sh
-ssh -N -L 8001:127.0.0.1:8001 -p 2222 ibssh_x3aoof4mo7zmvxhvmv65g6wjwy@ssh.instabox.sh
+ssh -N -L 7860:127.0.0.1:7860 -p <ssh-port> <user>@<vps-host>
 ```
 
-Then access `http://127.0.0.1:8001/docs` locally. Port 8080 belongs to the
-existing chatbot; do not change its containers or proxy. No public DocsQA URL
-is provisioned. Never change the bind to `0.0.0.0` without authenticated ingress,
-rate/size/concurrency controls, TLS, quota/budget limits and a security review.
+Then open `http://127.0.0.1:7860` locally and sign in with the credentials
+configured in the private VPS environment. Do not put a real host, username,
+port, or token in tracked documentation. Port 8080 belongs to the existing
+chatbot; do not change its containers or proxy. Never change either DocsQA
+**host publication** to `0.0.0.0` without authenticated ingress, rate/size/concurrency
+controls, TLS, quota/budget limits and a security review. Inside the UI container,
+Compose sets `DOCSQA_UI_HOST=0.0.0.0` so Docker forwarding can reach Gradio;
+this does not publish it publicly. Outside Compose the validated UI bind defaults
+to `127.0.0.1`; use an IP address or hostname, not a URL or host:port.
 
 ## Build, updates and rollback
 
 ```sh
-docker build --progress plain -t docsqa-vps:cpu .
+docker build --progress plain -t docsqa-vps:ui .
 ```
 
 The multi-stage image exports frozen application dependencies and substitutes
@@ -188,14 +228,20 @@ automatic repair. VPS lifetime and `/data` retention remain hosting-provider
 contracts, not guarantees made by this repository.
 
 
-## Runtime setup panel
+The Gradio UI is a separate `ui` service using the same configurable image
+(`${DOCSQA_IMAGE:-docsqa-vps:ui}`) as the API. It reaches the API over the private
+Compose network at
+`http://api:8000`; only the host loopback port `7860` is published. Set both
+`DOCSQA_UI_USERNAME` and `DOCSQA_UI_ADMIN_TOKEN` in private `.env.vps`.
+The launcher reads them server-side and passes them to Gradio; they are not
+browser fields and are never stored in tracked files. Both variables are
+required together.
 
-The Gradio UI exposes provider URL, key, model and selector inputs under a
-**Runtime setup** panel. Apply sends them to `POST /config`; the API accepts
-them only when `RUNTIME_CONFIG_EDITABLE=true` and the request originates from
-loopback or a private Docker gateway address. Start the API with that flag only
-in a private SSH-forwarded session.
-Secrets stay in process memory and must be re-entered after a restart. Do not
-enable the endpoint while the API is publicly bound. Cloudflare rerank uses
-selector `cloudflare` with `RUNTIME_RERANK_BASE_URL` ending in `/ai/run`.
-Rotate any key that has appeared in chat history before using it here.
+The login protects the UI only, not general API routes. Runtime configuration
+requires both `RUNTIME_CONFIG_EDITABLE=true` and a nonempty `DOCSQA_ADMIN_TOKEN`
+in private `.env.vps`, which both services load. The UI sends that token only in
+the `/config` Authorization header; it is not returned to the browser. Provider
+key inputs clear after successful apply, and HTTP errors display only their
+status code, never upstream bodies. Keep the API host publication loopback-only
+and access it through the same private tunnel/gateway. Do not enable runtime
+configuration editing on a public deployment.

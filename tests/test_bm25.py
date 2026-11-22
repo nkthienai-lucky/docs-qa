@@ -136,3 +136,92 @@ def test_empty_store_has_usable_bm25_snapshot():
     assert index.chunks == []
     assert index.bm25 is not None
     assert index.search("anything", 5) == []
+
+
+def test_store_snapshot_is_used_instead_of_separate_reads():
+    class Store:
+        def bm25_snapshot(self, doc_ids=None):
+            assert doc_ids == ["doc"]
+            return [_chunk(0, "needle")], (("doc", 1),)
+
+        def all_chunks(self, doc_ids=None):
+            raise AssertionError("non-atomic chunk read")
+
+        def list_documents(self):
+            raise AssertionError("non-atomic signature read")
+
+    index = BM25Index.from_store(Store(), ["doc"])
+    assert index.chunk_ids == ["doc:0"]
+    assert index._store_signature == (("doc", 1),)
+    index.refresh_from_store(Store(), ["doc"])
+
+
+def test_snapshot_refresh_handles_same_count_replacement_and_empty_corpus():
+    class Store:
+        def __init__(self):
+            self.chunks = [_chunk(0, "oldword")]
+
+        def bm25_snapshot(self, doc_ids=None):
+            return list(self.chunks), (("doc", len(self.chunks)),)
+
+    store = Store()
+    index = BM25Index.from_store(store)
+    store.chunks = [_chunk(0, "newword")]
+    index.refresh_from_store(store)
+    assert index.chunks == store.chunks
+    assert "newword" in index.tokenized_corpus[0]
+    store.chunks = []
+    index.refresh_from_store(store)
+    assert index.search("newword", 5) == []
+    assert index.search_filtered("newword", 5, ["doc"]) == []
+    store.chunks = [_chunk(1, "restored")]
+    index.refresh_from_store(store)
+    assert index.search("restored", 5)[0][0] == "doc:1"
+
+
+def test_refresh_cannot_publish_during_search():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event, RLock
+
+    class ObservedLock:
+        def __init__(self):
+            self.lock = RLock()
+            self.attempted = Event()
+
+        def __enter__(self):
+            self.attempted.set()
+            self.lock.acquire()
+
+        def __exit__(self, *args):
+            self.lock.release()
+
+    class Store:
+        def bm25_snapshot(self, doc_ids=None):
+            return [_chunk(1, "newword")], (("doc", 1),)
+
+    for filtered in (False, True):
+        index = BM25Index.build([_chunk(0, "oldword")])
+        lock = ObservedLock()
+        index._lock = lock
+        entered, release = Event(), Event()
+        original = index.bm25.get_scores
+
+        def blocked_scores(tokens, entered=entered, release=release, original=original):
+            entered.set()
+            assert release.wait(5)
+            return original(tokens)
+
+        index.bm25.get_scores = blocked_scores
+        with ThreadPoolExecutor(2) as pool:
+            search = pool.submit(index.search_filtered, "oldword", 5, ["doc"]) if filtered else pool.submit(index.search, "oldword", 5)
+            try:
+                assert entered.wait(5)
+                lock.attempted.clear()
+                refresh = pool.submit(index.refresh_from_store, Store())
+                assert lock.attempted.wait(5), "refresh did not acquire BM25 lock"
+                assert not refresh.done()
+            finally:
+                release.set()
+            assert search.result(timeout=5)[0][0] == "doc:0"
+            refresh.result(timeout=5)
+        assert index.chunk_ids == ["doc:1"]

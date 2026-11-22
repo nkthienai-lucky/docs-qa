@@ -18,7 +18,7 @@ services:
       driver: json-file
       options: {max-size: 10m, max-file: '3'}
   api:
-    image: docsqa-vps:cpu
+    image: ${DOCSQA_IMAGE:-docsqa-vps:ui}
     profiles: [runtime]
     restart: unless-stopped
     init: true
@@ -27,7 +27,7 @@ services:
       RUNTIME_PROFILE: cloud
       RUNTIME_GENERATION_PROVIDER: openai_compatible
       RUNTIME_EMBEDDING_PROVIDER: openai_compatible
-      RUNTIME_RERANK_PROVIDER: api
+      RUNTIME_RERANK_PROVIDER: cloudflare
       RUNTIME_DEPLOYMENT_APPROVED: ${RUNTIME_DEPLOYMENT_APPROVED:-false}
       RUNTIME_UPLOAD_DIR: /var/data/uploads
       PORT: '8000'
@@ -48,6 +48,35 @@ services:
       interval: 30s
       timeout: 10s
       start_period: 90s
+      retries: 3
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: '3'}
+  ui:
+    image: ${DOCSQA_IMAGE:-docsqa-vps:ui}
+    profiles: [runtime]
+    restart: unless-stopped
+    init: true
+    env_file: [.env.vps]
+    environment:
+      DOCSQA_API_BASE: http://api:8000
+      DOCSQA_UI_HOST: 0.0.0.0
+      DOCSQA_UI_USERNAME: ${DOCSQA_UI_USERNAME:?Set DOCSQA_UI_USERNAME in private .env.vps}
+      DOCSQA_UI_ADMIN_TOKEN: ${DOCSQA_UI_ADMIN_TOKEN:?Set DOCSQA_UI_ADMIN_TOKEN in private .env.vps}
+    command: [docsqa-ui]
+    ports: ['127.0.0.1:7860:7860']
+    depends_on:
+      api: {condition: service_healthy}
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    mem_limit: 1g
+    cpus: 1
+    pids_limit: 128
+    healthcheck:
+      test: [CMD, python, -c, 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:7860/", timeout=5)']
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
       retries: 3
     logging:
       driver: json-file

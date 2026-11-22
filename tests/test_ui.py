@@ -260,6 +260,40 @@ def test_citation_selection_reveals_one_source_detail() -> None:
     assert "Present perfect connects" not in detail
 
 
+def test_serve_ui_reads_auth_from_environment_without_ui_inputs(monkeypatch) -> None:
+    captured = {}
+
+    def fake_build_ui(api_base):
+        captured["api_base"] = api_base
+        return "app"
+
+    def fake_launch_ui(app, **kwargs):
+        captured["app"] = app
+        captured["kwargs"] = kwargs
+        return "launched"
+
+    monkeypatch.setenv("DOCSQA_API_BASE", "http://api:8000")
+    monkeypatch.setenv("DOCSQA_UI_USERNAME", "admin")
+    monkeypatch.setenv("DOCSQA_UI_ADMIN_TOKEN", "server-only-token")
+    monkeypatch.setattr("docsqa.ui.build_ui", fake_build_ui)
+    monkeypatch.setattr("docsqa.ui.launch_ui", fake_launch_ui)
+
+    assert serve_ui() == "launched"
+    assert captured["api_base"] == "http://api:8000"
+    assert captured["kwargs"] == {
+        "port": 7860,
+        "auth": ("admin", "server-only-token"),
+    }
+
+
+def test_serve_ui_rejects_partial_auth_configuration(monkeypatch) -> None:
+    monkeypatch.delenv("DOCSQA_UI_USERNAME", raising=False)
+    monkeypatch.setenv("DOCSQA_UI_ADMIN_TOKEN", "server-only-token")
+
+    with pytest.raises(RuntimeError, match="both DOCSQA_UI_USERNAME and DOCSQA_UI_ADMIN_TOKEN"):
+        serve_ui()
+
+
 def test_serve_ui_uses_environment_api_url_and_loopback(monkeypatch) -> None:
     captured = {}
 
@@ -277,10 +311,9 @@ def test_serve_ui_uses_environment_api_url_and_loopback(monkeypatch) -> None:
     monkeypatch.setattr("docsqa.ui.launch_ui", fake_launch_ui)
 
     assert serve_ui() == "launched"
-    assert captured == {
-        "api_base": "http://127.0.0.1:8123/",
-        "app": "app",
-        "kwargs": {"port": 7860},
+    assert captured["kwargs"] == {
+        "port": 7860,
+        "auth": None,
     }
 
 def test_ui_launch_uses_loopback_default() -> None:
@@ -308,7 +341,29 @@ def test_ui_launch_uses_loopback_default() -> None:
     }
 
 
-def test_api_client_posts_runtime_config_without_echoing_secret():
+def test_launch_ui_passes_server_side_auth(monkeypatch) -> None:
+    class LaunchCapture:
+        def __init__(self) -> None:
+            self.kwargs = None
+
+        def launch(self, **kwargs):
+            self.kwargs = kwargs
+            return kwargs
+
+    app = LaunchCapture()
+
+    assert launch_ui(app, auth=("admin", "server-only-token")) == {
+        "server_name": "127.0.0.1",
+        "server_port": 7860,
+        "inbrowser": False,
+        "prevent_thread_lock": False,
+        "auth": ("admin", "server-only-token"),
+    }
+    assert app.kwargs["auth"] == ("admin", "server-only-token")
+
+
+def test_api_client_posts_runtime_config_without_echoing_secret(monkeypatch):
+    monkeypatch.setenv("DOCSQA_ADMIN_TOKEN", "server-admin-sentinel")
     calls = []
     class Response:
         def raise_for_status(self): pass
@@ -319,3 +374,102 @@ def test_api_client_posts_runtime_config_without_echoing_secret():
     assert client.configure({"runtime_chat_token": "sentinel"}) == {"status": "configuration updated"}
     assert calls[0][0] == "http://api.test/config"
     assert calls[0][1]["json"] == {"runtime_chat_token": "sentinel"}
+    assert calls[0][1]["headers"] == {"Authorization": "Bearer server-admin-sentinel"}
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "127.0.0.1", "::1", "localhost"])
+def test_launch_ui_reads_valid_host(monkeypatch, host):
+    monkeypatch.setenv("DOCSQA_UI_HOST", host)
+
+    class App:
+        def launch(self, **kwargs):
+            return kwargs
+
+    assert launch_ui(App())["server_name"] == host
+
+
+@pytest.mark.parametrize("host", ["", " ", "http://localhost", "localhost:7860", "bad/host", "bad host", "999.999.999.999", "localhost\n"])
+def test_launch_ui_rejects_invalid_host(monkeypatch, host):
+    monkeypatch.setenv("DOCSQA_UI_HOST", host)
+
+    class App:
+        def launch(self, **kwargs):
+            pytest.fail("invalid host must not launch")
+
+    with pytest.raises(ValueError, match="DOCSQA_UI_HOST"):
+        launch_ui(App())
+
+
+def test_transport_forwards_config_auth_without_browser_exposure(monkeypatch):
+    import json
+
+    from docsqa.ui import _UrllibTransport
+
+    requests = []
+    monkeypatch.setenv("DOCSQA_ADMIN_TOKEN", "server-admin-sentinel")
+    monkeypatch.setenv("DOCSQA_UI_ADMIN_TOKEN", "different-login-secret")
+
+    class Response:
+        status = 200
+
+        def read(self):
+            return b'{"status": "configuration updated"}'
+
+    def urlopen(request, **kwargs):
+        requests.append(request)
+        return Response()
+
+    monkeypatch.setattr("docsqa.ui.urllib_request.urlopen", urlopen)
+    client = _ApiClient("http://api.test", transport=_UrllibTransport())
+    client.configure({"runtime_chat_token": "provider-sentinel"})
+    client.ask("question", "v1", None)
+    assert requests[0].get_header("Authorization") == "Bearer server-admin-sentinel"
+    assert requests[1].get_header("Authorization") is None
+    assert json.loads(requests[0].data) == {"runtime_chat_token": "provider-sentinel"}
+    config = json.dumps(build_ui("http://api.test").config, default=str)
+    assert "server-admin-sentinel" not in config
+    assert "different-login-secret" not in config
+
+
+@pytest.mark.parametrize("path", ["urllib", "response"])
+def test_http_errors_contain_only_status(monkeypatch, path):
+    import io
+    from urllib.error import HTTPError
+
+    from docsqa.ui import _UrllibResponse, _UrllibTransport
+
+    if path == "urllib":
+        def urlopen(*args, **kwargs):
+            raise HTTPError("http://api.test", 403, "secret-reason", {}, io.BytesIO(b"provider-secret"))
+        monkeypatch.setattr("docsqa.ui.urllib_request.urlopen", urlopen)
+        operation = lambda: _UrllibTransport().get("http://api.test")
+    else:
+        class Response:
+            status = 403
+            def read(self):
+                pytest.fail("error bodies must not be read")
+        operation = _UrllibResponse(Response()).raise_for_status
+
+    with pytest.raises(RuntimeError) as caught:
+        operation()
+    assert str(caught.value) == "HTTP 403"
+
+
+@pytest.mark.parametrize("succeeds", [True, False])
+def test_runtime_setup_clears_keys_only_after_success(succeeds):
+    class Api(FakeApi):
+        def configure(self, payload):
+            if not succeeds:
+                raise RuntimeError("HTTP 403")
+            return {"status": "configuration updated"}
+
+    app = build_ui("http://api.test", client=Api())
+    handler = next(fn for fn in app.fns.values() if fn.fn.__name__ == "apply_runtime_setup")
+    result = handler.fn("ollama", "ollama", "local", "", "chat-secret", "", "", "emb-secret", "", "", "rank-secret", "", "")
+    assert len(handler.outputs) == 4
+    assert [component.label for component in handler.outputs[1:]] == ["Chat API key", "Embedding API key", "Rerank API key"]
+    if succeeds:
+        assert result[1:] == ("", "", "")
+    else:
+        assert all(value == gr.update() for value in result[1:])
+    assert "secret" not in str(result)
