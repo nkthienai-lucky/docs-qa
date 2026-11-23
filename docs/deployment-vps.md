@@ -3,9 +3,29 @@
 The selected target is Docker Compose on the VPS, not Render. The checked-in
 Render template is an optional legacy alternative, not the active deployment.
 
-## Current rollout (2026-11-22)
+## Current rollout (2026-11-23)
 
-Verified private deployment uses `DOCSQA_IMAGE=docsqa-vps:production-cpu`.
+The owner authorized publishing the UI using the same Instabox port-publishing
+mechanism as chatbot. Live UI:
+https://7860-agq6otltm62zc637i56zq7yvem.instabox.tech
+
+Only UI port 7860 is published; API port 8001 and PostgreSQL are not.
+Instabox terminates HTTPS and routes to the loopback-published UI. Gradio
+login remains mandatory. Public checks confirmed HTTP 200 for the login page,
+HTTP 401 for unauthenticated `/config`, and successful authenticated access
+without admin secrets in browser configuration. This is an operator-only
+published service, not an anonymous or multi-tenant product. The URL works
+while the sandbox runs; it is not an uptime guarantee. Chatbot publishing
+on port 8080 was left unchanged.
+
+On the VPS, inspect or disable publication with:
+
+```sh
+instabox-port list
+instabox-port unpublish 7860
+```
+
+Verified deployment uses `DOCSQA_IMAGE=docsqa-vps:production-cpu`.
 API, Gradio UI and PostgreSQL are healthy. A synthetic one-page native-text
 PDF was parsed in 23.67 seconds, embedded, and answered correctly by V1, V2a
 and V2b with page-1 citations. After API restart, deduplicated upload and all
@@ -15,9 +35,9 @@ Gradio login and authenticated configuration rebuild were tested; missing
 admin credentials were rejected and admin secrets were absent from browser
 configuration. Runtime UI changes remain process-local and disappear on restart;
 operator changes to private `.env.vps` remain the durable configuration source.
-This is private single-process operation, not a public multi-tenant release.
-Public TLS/authenticated ingress, rate/budget controls, a backup restore drill,
-large-PDF resource testing and isolated PostgreSQL integration tests remain gates.
+This remains single-process operation, not a public multi-tenant release.
+Rate/budget controls, a backup restore drill, large-PDF resource testing and
+isolated PostgreSQL integration tests remain outstanding production work.
 The API itself has no general user authentication: never expose it publicly.
 
 CPU Torch and Torchvision must both use matching CPU wheels. Real ingestion
@@ -34,7 +54,7 @@ Pre-change backup: `/data/docsqa/backups/docsqa-before-production-hardening.dump
   VPS UI tag; override both with `DOCSQA_IMAGE` in private `.env.vps`. This
   configuration change does not certify a new rollout. The API publishes only
   `127.0.0.1:8001`; the separate Gradio UI publishes only `127.0.0.1:7860`.
-  Both are private loopback endpoints; no public rollout is claimed.
+  Both host bindings remain loopback-only; Instabox publishes only the UI.
 - `docsqa-db-1` is healthy on the internal Compose network with no published
   database port. Pre-start backup: `/data/docsqa/backups/docsqa-before-cloudflare.dump`.
 - Provider credentials belong only in the private `.env.vps` file. Do not put
