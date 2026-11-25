@@ -38,6 +38,10 @@ def build_messages(question: str, hits: list[Hit]) -> list[dict[str, str]]:
         "Chỉ dùng các đoạn văn bản đó để trả lời câu hỏi, "
         "và đánh dấu nguồn bằng [N] với N là id của đoạn (ví dụ [1], [2]). "
         "Không được bịa thêm thông tin không có trong văn bản. "
+        "Nếu một đoạn văn bản trả lời trực tiếp câu hỏi, "
+        "hãy dùng ngay thông tin từ đoạn đó để trả lời và trích dẫn bằng [N]. "
+        "Nếu câu trả lời dùng thông tin từ nhiều đoạn, hãy trích dẫn mọi đoạn "
+        "đã cung cấp thông tin cho câu trả lời, không chỉ một đoạn. "
         "Nếu các đoạn văn bản không chứa đủ thông tin để trả lời, "
         f"hãy trả lời đúng nguyên văn câu sau: {ABSTAIN}"
     )

@@ -98,3 +98,36 @@ def test_unreadable_pdf_indexes_zero_chunks_and_raises(tmp_path: Path) -> None:
     assert store.upserts == []
     assert store.documents == {}
     assert embedder.document_texts == []
+
+
+def test_successful_ingest_records_positive_stage_timings(tmp_path: Path) -> None:
+    pdf = tmp_path / "timed.pdf"
+    _write_minimal_pdf(pdf, pages=3)
+
+    result = ingest_pdf(
+        pdf, FakeIngestStore(), FakeIngestEmbedder(), size=16, overlap=4
+    )
+
+    assert result.skipped is False
+    assert result.timing.parse_s > 0.0
+    assert result.timing.chunk_s > 0.0
+    assert result.timing.embed_s > 0.0
+    assert result.timing.store_s > 0.0
+    assert result.timing.total_s > 0.0
+
+
+def test_skipped_duplicate_records_zero_stage_timings(tmp_path: Path) -> None:
+    pdf = tmp_path / "dupe.pdf"
+    _write_minimal_pdf(pdf, pages=3)
+    store = FakeIngestStore()
+    embedder = FakeIngestEmbedder()
+    ingest_pdf(pdf, store, embedder, size=16, overlap=4)
+
+    second = ingest_pdf(pdf, store, embedder, size=16, overlap=4)
+
+    assert second.skipped is True
+    assert second.timing.parse_s == 0.0
+    assert second.timing.chunk_s == 0.0
+    assert second.timing.embed_s == 0.0
+    assert second.timing.store_s == 0.0
+    assert second.timing.total_s > 0.0

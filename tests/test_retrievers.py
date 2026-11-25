@@ -266,6 +266,16 @@ def test_rerank_retriever_passes_doc_ids_through() -> None:
     assert base.calls == [("q", ["docB"])]
 
 
+def test_hybrid_filter_with_no_matching_document_returns_no_hits() -> None:
+    chunk = _chunk(0, "rare isolated term", doc_id="docA")
+    vector = FakeVectorRetriever({None: [_hit(chunk, 0.9)]})
+    store = FakeStore([chunk])
+    index = BM25Index.from_store(store)
+    hybrid = HybridRetriever(vector, index, store, top_k=5)
+
+    assert hybrid.retrieve("isolated", doc_ids=["missing"]) == []
+
+
 def test_hybrid_nfd_query_behaves_like_nfc() -> None:
     nfc = "câu hỏi về lãi suất"
     nfd = unicodedata.normalize("NFD", nfc)

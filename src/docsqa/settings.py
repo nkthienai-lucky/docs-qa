@@ -38,7 +38,7 @@ class Settings(BaseSettings):
     reranker_model: str = "BAAI/bge-reranker-v2-m3"
     reranker_device: str = "cpu"
     reranker_batch_size: int | None = None
-    generation_k: int = 1
+    generation_k: int = 5
     # 4096 avoids wasting scarce VRAM on a context window far larger than the
     # top-five retrieved passages used by this app.
     num_ctx: int = 4096

@@ -25,7 +25,10 @@ instabox-port list
 instabox-port unpublish 7860
 ```
 
-Verified deployment uses `DOCSQA_IMAGE=docsqa-vps:production-cpu`.
+Earlier verified deployment used `DOCSQA_IMAGE=docsqa-vps:production-cpu`.
+The current image is documented in the 2026-11-25 rollout section below. Use
+`DOCSQA_IMAGE` from the private `.env.vps` as the source of truth; older tags in
+this file are historical, not the active rollout.
 API, Gradio UI and PostgreSQL are healthy. A synthetic one-page native-text
 PDF was parsed in 23.67 seconds, embedded, and answered correctly by V1, V2a
 and V2b with page-1 citations. After API restart, deduplicated upload and all
@@ -39,6 +42,29 @@ This remains single-process operation, not a public multi-tenant release.
 Rate/budget controls, a backup restore drill, large-PDF resource testing and
 isolated PostgreSQL integration tests remain outstanding production work.
 The API itself has no general user authentication: never expose it publicly.
+
+## Rollout refresh (2026-11-25)
+
+The private VPS runtime was returned to service with a replacement Cloudflare
+account for Workers AI embeddings and reranking, while chat generation was moved
+to an OpenAI-compatible Cent-AI endpoint. If the embedding endpoint changes
+again, recheck the versioned embedding identity before startup instead of
+letting a fresh-index mismatch stop the API.
+
+The reasoning-oriented free chat model needed `GENERATOR_NUM_PREDICT=4096`;
+the earlier 256-token budget produced empty content on longer grounded prompts
+and surfaced as HTTP 502. Credentials remain only in private `.env.vps` and are
+not repeated here. A thin image layer `docsqa-vps:product-prompt` added the
+multi-chunk citation instruction without rebuilding the 3.24 GB base image.
+
+Production verification: `/health`, `/ready`, the published UI, API, UI,
+PostgreSQL and the separate chatbot containers all returned healthy/running
+statuses. A 15-case document golden replay on the production `v2a` pipeline
+returned grounded answers for all answerable cases and abstained on the single
+unanswerable case; `v1`, `v2b` and `v2b_norerank` were also replayed without
+HTTP errors. Re-uploading an existing PDF was deduplicated in about 1 ms and did
+not change the document count. This is a single-operator smoke/quality check,
+not an uptime, cost-rate or public multi-tenant guarantee.
 
 CPU Torch and Torchvision must both use matching CPU wheels. Real ingestion
 found a broken non-CPU Torchvision distribution; the active image replaces it

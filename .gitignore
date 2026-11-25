@@ -31,3 +31,10 @@ results/raw/
 # Local-only agent planning and scratch artifacts
 .superpowers/
 docs/superpowers/
+
+# Private/local test documents and derived PII fixtures
+docs/doc-test/
+eval/doc-test-golden/
+
+# Local diagnostic snapshots computed with the stale retrieval metric
+eval/protocol-v2/diagnostic-gpu/

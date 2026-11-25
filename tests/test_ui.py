@@ -192,6 +192,64 @@ def test_ui_builds_with_fake_api() -> None:
     assert not any(name == "docsqa.eval" or name.startswith("docsqa.eval.") for name in imports)
 
 
+def test_upload_handler_clears_file_input_with_none() -> None:
+    path = Path("sample.pdf")
+    app = build_ui("http://localhost:8000", client=FakeApi())
+    handler = next(fn for fn in app.fns.values() if fn.fn.__name__ == "upload_document")
+
+    result = handler.fn(str(path))
+
+    assert result[0] is None
+    assert "Uploaded and indexed" in result[3]
+
+
+def test_upload_handler_reports_refresh_failure_after_upload() -> None:
+    class Api(FakeApi):
+        def list_documents(self):
+            raise RuntimeError("temporary refresh failure")
+
+    app = build_ui("http://localhost:8000", client=Api())
+    handler = next(fn for fn in app.fns.values() if fn.fn.__name__ == "upload_document")
+
+    result = handler.fn("sample.pdf")
+
+    assert "Uploaded sample.pdf" in result[3]
+    assert "but the document list did not refresh" in result[3]
+    assert "Uploaded and indexed" not in result[3]
+
+
+def test_document_details_show_status_chunk_count_and_selection() -> None:
+    from docsqa.ui import _make_document_selection_handler
+
+    documents = [
+        {"doc_id": "doc1", "source": "guide.pdf", "status": "ready", "chunk_count": 12},
+        {"doc_id": "doc2", "source": "notes.pdf", "status": "processing", "chunk_count": 0},
+    ]
+    choices = _make_document_selection_handler(documents)
+
+    labels, selected_detail = choices(["doc2"])
+
+    assert labels == [
+        ("guide.pdf (doc1) · ready · 12 chunks", "doc1"),
+        ("notes.pdf (doc2) · processing · 0 chunks", "doc2"),
+    ]
+    assert selected_detail == "notes.pdf (doc2)\nStatus: processing\nChunks: 0"
+    assert choices([])[1] == "No documents selected. All indexed documents will be searched."
+
+
+def test_document_details_default_api_documents_to_indexed_status() -> None:
+    from docsqa.ui import _make_document_selection_handler
+
+    choices = _make_document_selection_handler([
+        {"doc_id": "doc1", "source": "guide.pdf", "chunk_count": 2},
+    ])
+
+    labels, detail = choices(["doc1"])
+
+    assert labels == [("guide.pdf (doc1) · indexed · 2 chunks", "doc1")]
+    assert "Status: indexed" in detail
+
+
 def test_ui_loads_documents_and_separates_status_fields() -> None:
     app = build_ui("http://localhost:8000", client=FakeApi())
 
@@ -209,7 +267,20 @@ def test_ui_loads_documents_and_separates_status_fields() -> None:
         if any(target[1] == "load" for target in dependency.get("targets", []))
     ]
     assert len(load_dependencies) == 1
-    assert len(load_dependencies[0]["outputs"]) == 2
+    assert len(load_dependencies[0]["outputs"]) == 3
+
+
+def test_refresh_handlers_declare_success_state_output() -> None:
+    app = build_ui("http://localhost:8000", client=FakeApi())
+
+    refresh_dependencies = [
+        dependency
+        for dependency in app.config["dependencies"]
+        if app.fns[dependency["id"]].fn.__name__ == "refresh_documents"
+    ]
+
+    assert len(refresh_dependencies) == 2
+    assert all(len(dependency["outputs"]) == 3 for dependency in refresh_dependencies)
 
 
 def test_retrieval_options_explain_modes_and_keep_api_values() -> None:

@@ -139,7 +139,10 @@ partial top-N list is rejected. Cloudflare rerank instead posts `query` plus
 complete unique `result.response[{id,score}]` list.
 Generation uses OpenAI-compatible chat completions; embeddings require
 indexed responses and stable dimension. Never silently switch to Ollama or remove
-reranking when a provider fails.
+reranking when a provider fails. A reasoning-oriented chat model may spend a large
+part of `GENERATOR_NUM_PREDICT` on internal reasoning; if the response contains no
+content token budget remains and the provider returns an empty answer, increase that
+budget for the deployment and verify it with a grounded prompt before rollout.
 
 ### Fresh index and storage safety
 

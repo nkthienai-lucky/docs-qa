@@ -93,6 +93,18 @@ def test_empty_or_image_only_pdf_raises_ingest_error(tmp_path: Path) -> None:
         parse_pdf(pdf)
 
 
+def test_parse_pdf_wraps_read_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pdf = tmp_path / "unreadable.pdf"
+    _write_minimal_pdf(pdf, pages=1)
+
+    def fail_read_bytes(self):
+        raise PermissionError("permission denied")
+
+    monkeypatch.setattr(Path, "read_bytes", fail_read_bytes)
+    with pytest.raises(IngestError, match="cannot read PDF.*permission denied"):
+        parse_pdf(pdf)
+
+
 def test_encrypted_pdf_raises_ingest_error(tmp_path: Path) -> None:
     pdf = tmp_path / "encrypted.pdf"
     pdf.write_bytes(b"%PDF-1.4\n/Encrypt fake\n%%EOF")

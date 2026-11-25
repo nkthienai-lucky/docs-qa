@@ -31,7 +31,7 @@ def test_generation_limits_default_to_efficient_positive_values() -> None:
     assert settings.num_ctx == 4096
     assert settings.generator_num_predict == 256
     assert settings.reranker_device == "cpu"
-    assert settings.generation_k == 1
+    assert settings.generation_k == 5
 
 
 def test_generation_limits_must_be_positive() -> None:
@@ -45,7 +45,7 @@ def test_reranker_settings_default_and_validate() -> None:
     settings = Settings(_env_file=None)
     assert settings.reranker_device == "cpu"
     assert settings.reranker_batch_size is None
-    assert settings.generation_k == 1
+    assert settings.generation_k == 5
     with pytest.raises(ValueError, match="generation_k"):
         Settings(_env_file=None, generation_k=0)
     with pytest.raises(ValueError, match="generation_k"):

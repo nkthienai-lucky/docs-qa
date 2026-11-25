@@ -4,6 +4,7 @@ import ast
 import os
 from pathlib import Path
 
+import pytest
 import yaml
 
 from docsqa.api import HOST
@@ -158,6 +159,77 @@ def test_stage3_docs_record_v2a_default_and_local_waiver():
     assert "eval/protocol-v2/report-final-rerun-gpu-api/" in roadmap
     assert "confidence-interval lower bounds" in roadmap
     assert "public deployment is not complete" in roadmap
+
+
+def test_cloudflare_runtime_endpoint_rejects_credentials_and_bad_ports():
+    from docsqa.runtime import RuntimeConfigurationError, validate_runtime_profile
+
+    def values_with_endpoint(endpoint: str) -> dict[str, object]:
+        values = {
+            "runtime_profile": "cloud",
+            "runtime_generation_provider": "openai_compatible",
+            "runtime_embedding_provider": "openai_compatible",
+            "runtime_rerank_provider": "cloudflare",
+            "runtime_upload_dir": "/var/data/uploads",
+        }
+        for side in ("chat", "embedding"):
+            values.update(
+                {
+                    f"runtime_{side}_base_url": "https://provider.invalid/v1",
+                    f"runtime_{side}_token": "token",
+                    f"runtime_{side}_model": "model",
+                }
+            )
+        values.update(
+            {
+                "runtime_rerank_base_url": endpoint,
+                "runtime_rerank_token": "token",
+                "runtime_rerank_model": "@cf/test/model",
+            }
+        )
+        return values
+
+    from docsqa.settings import Settings
+
+    for endpoint in (
+        "https://api.cloudflare.com:bad/accounts/a/ai/run",
+        "https://user:pass@api.cloudflare.com/accounts/a/ai/run",
+    ):
+        values = values_with_endpoint(endpoint)
+        with pytest.raises(RuntimeConfigurationError):
+            validate_runtime_profile(Settings(_env_file=None, **values))
+
+
+def test_legacy_cloudflare_runtime_endpoint_rejects_bad_ports():
+    from docsqa.runtime import RuntimeConfigurationError, validate_runtime_profile
+
+    endpoint = "https://api.cloudflare.com:bad/accounts/a/ai/run"
+    values = {
+        "runtime_profile": "cloud",
+        "runtime_generation_provider": "openai_compatible",
+        "runtime_embedding_provider": "openai_compatible",
+        "runtime_rerank_provider": "cloudflare",
+        "runtime_upload_dir": "/var/data/uploads",
+    }
+    for side in ("chat", "embedding"):
+        values.update(
+            {
+                f"runtime_{side}_base_url": "https://provider.invalid/v1",
+                f"runtime_{side}_token": "token",
+                f"runtime_{side}_model": "model",
+            }
+        )
+    values.update(
+        {
+            "runtime_rerank_base_url": endpoint,
+            "runtime_rerank_token": "token",
+            "runtime_rerank_model": "@cf/test/model",
+        }
+    )
+    from docsqa.settings import Settings
+
+    with pytest.raises(RuntimeConfigurationError):
+        validate_runtime_profile(Settings(_env_file=None, **values))
 
 
 def test_runtime_docs_security_boundary():

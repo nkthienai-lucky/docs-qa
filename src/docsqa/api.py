@@ -5,7 +5,8 @@ import ipaddress
 import os
 import re
 import threading
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
+from dataclasses import asdict, is_dataclass
 from functools import wraps
 from pathlib import Path
 from typing import Annotated, Any
@@ -19,7 +20,7 @@ from .cloudflare_rerank import CloudflareRerankError
 from .corpus import doc_id_from_bytes
 from .embedding import EmbeddingError
 from .generation import GeneratorError
-from .ingest import IngestError, ingest_pdf
+from .ingest import IngestError, IngestResult, ingest_pdf
 from .pipeline import AnswerResponse, Pipeline
 from .settings import Settings
 from .store import EmbedderMeta, VectorStore
@@ -81,6 +82,74 @@ class DocumentOut(BaseModel):
     source: str
     chunk_count: int
     skipped: bool
+    timing_ms: dict[str, float] = Field(default_factory=dict)
+
+
+class RuntimeGate:
+    """Allow concurrent readers but give ``/config`` exclusive access.
+
+    Unlike ``runtime_lock``, a reader token spans a whole request: long provider
+    and parser calls do not block unrelated requests. Only the gate is held for
+    that duration; state snapshots still use the short ``runtime_lock``.
+    """
+
+    def __init__(self) -> None:
+        self._condition = threading.Condition()
+        self._readers = 0
+        self._writer = False
+        self._writers_waiting = 0
+
+    @contextmanager
+    def reader(self):
+        with self._condition:
+            # Queue writers ahead of new readers to avoid writer starvation.
+            while self._writer or self._writers_waiting:
+                self._condition.wait()
+            self._readers += 1
+        try:
+            yield
+        finally:
+            with self._condition:
+                self._readers -= 1
+                if self._readers == 0:
+                    self._condition.notify_all()
+
+    @contextmanager
+    def writer(self):
+        with self._condition:
+            self._writers_waiting += 1
+            self._condition.notify_all()
+            try:
+                while self._writer or self._readers:
+                    self._condition.wait()
+                self._writer = True
+            finally:
+                self._writers_waiting -= 1
+                self._condition.notify_all()
+        try:
+            yield
+        finally:
+            with self._condition:
+                self._writer = False
+                self._condition.notify_all()
+
+
+def _timing_ms(result: IngestResult) -> dict[str, float]:
+    # Duck-typed ingest results may omit timing or supply a plain mapping.
+    timing = getattr(result, "timing", None)
+    if timing is None:
+        return {}
+    if is_dataclass(timing):
+        raw = asdict(timing)
+    elif isinstance(timing, dict):
+        raw = timing
+    else:
+        return {}
+    return {
+        f"{stage.removesuffix('_s')}_ms": round(seconds * 1000, 3)
+        for stage, seconds in raw.items()
+        if stage.endswith("_s")
+    }
 
 
 def create_app(
@@ -100,16 +169,16 @@ def create_app(
     app.state.store = store
     app.state.owns_store = False
     app.state.runtime_lock = threading.RLock()
+    runtime_gate = RuntimeGate()
     ingestion_gate = threading.Lock()
 
-    def serialized(handler):
+    def concurrent_reader(handler):
         @wraps(handler)
-        def locked(*args, **kwargs):
-            # Cover provider calls and final lookups, not just state snapshots.
-            with app.state.runtime_lock:
+        def gated(*args, **kwargs):
+            with runtime_gate.reader():
                 return handler(*args, **kwargs)
 
-        return locked
+        return gated
 
     def single_ingestion(handler):
         @wraps(handler)
@@ -148,16 +217,19 @@ def create_app(
         return {"status": "ok"}
 
     @app.get("/ready")
-    @serialized
+    @concurrent_reader
     def ready():
-        index_validated = bool(getattr(app.state, "runtime_index_validated", False))
-        initialized = (
-            bool(getattr(app.state, "runtime_initialized", False)) and index_validated
-        )
+        with app.state.runtime_lock:
+            index_validated = bool(getattr(app.state, "runtime_index_validated", False))
+            initialized = (
+                bool(getattr(app.state, "runtime_initialized", False))
+                and index_validated
+            )
+            active_store = app.state.store
         database_ready = False
         if initialized:
             try:
-                database_ready = app.state.store.check_ready()
+                database_ready = active_store.check_ready()
             except Exception:  # noqa: BLE001 — readiness must not leak DB diagnostics
                 database_ready = False
         state = {
@@ -171,7 +243,6 @@ def create_app(
         )
 
     @app.post("/config")
-    @serialized
     def configure_runtime(request: Request, payload: dict[str, Any]) -> dict[str, str]:
         if os.environ.get("RUNTIME_CONFIG_EDITABLE", "").lower() != "true":
             raise HTTPException(403, "runtime configuration is disabled")
@@ -196,6 +267,8 @@ def create_app(
             raise HTTPException(403, "runtime configuration requires a private client")
         if configurator is None:
             raise HTTPException(503, "runtime configurator unavailable")
+        if not payload:
+            raise HTTPException(400, "invalid runtime configuration")
         clean = {}
         for key, value in payload.items():
             if (
@@ -206,22 +279,27 @@ def create_app(
                 raise HTTPException(400, "invalid runtime configuration")
             clean[key] = value
         try:
-            configurator(clean)
+            # Exclude active readers for the whole rebuild, swap and old-store
+            # close so no in-flight request observes a half-reconfigured runtime.
+            with runtime_gate.writer():
+                configurator(clean)
         except Exception:  # noqa: BLE001 — provider diagnostics may contain secrets
             raise HTTPException(400, "runtime configuration rejected") from None
         return {"status": "configuration updated"}
 
     @app.get("/documents")
-    @serialized
+    @concurrent_reader
     def documents() -> list[dict[str, Any]]:
+        with app.state.runtime_lock:
+            active_store = app.state.store
         return [
             {"doc_id": d.doc_id, "source": d.source, "chunk_count": d.chunk_count}
-            for d in app.state.store.list_documents()
+            for d in active_store.list_documents()
         ]
 
     @app.post("/documents", status_code=201, response_model=DocumentOut)
     @single_ingestion
-    @serialized
+    @concurrent_reader
     def upload(file: Annotated[UploadFile, File()]) -> DocumentOut:
         data = file.file.read(MAX_UPLOAD_BYTES + 1)
         try:
@@ -264,16 +342,19 @@ def create_app(
             source=info.source if result.skipped and info else display_name,
             chunk_count=info.chunk_count if info else result.n_chunks,
             skipped=result.skipped,
+            timing_ms=_timing_ms(result),
         )
 
     @app.post("/ask")
-    @serialized
+    @concurrent_reader
     def ask(request: AskRequest) -> AnswerResponse:
-        if request.config not in app.state.pipeline.retrievers:
+        with app.state.runtime_lock:
+            active_pipeline = app.state.pipeline
+        if request.config not in active_pipeline.retrievers:
             raise HTTPException(
                 400, f"unknown retrieval configuration: {request.config}"
             )
-        return app.state.pipeline.ask(
+        return active_pipeline.ask(
             request.question, config=request.config, doc_ids=request.doc_ids
         )
 
@@ -350,23 +431,27 @@ def build_runtime_app(settings: Settings) -> FastAPI:
     def configurator(clean: dict[str, str]) -> None:
         nonlocal current_settings
         app = extractor["app"]
+        # Only the snapshot and the final swap need runtime_lock; rebuilding a
+        # provider can be slow and must not hold it. The caller's writer gate
+        # already excludes readers for the whole duration.
         with app.state.runtime_lock:
             values = current_settings.model_dump()
-            for side in ("chat", "embedding", "rerank"):
-                url_key, token_key = f"runtime_{side}_base_url", f"runtime_{side}_token"
-                previous = values[url_key]
-                previous = previous.get_secret_value() if previous is not None else None
-                if (
-                    url_key in clean
-                    and clean[url_key] != previous
-                    and not clean.get(token_key, "").strip()
-                ):
-                    raise ValueError(
-                        "endpoint changes require an explicit replacement credential"
-                    )
-            values.update(clean)
-            updated = Settings(_env_file=None, **values)
-            new_pipeline, new_store = build_runtime_state(updated)
+        for side in ("chat", "embedding", "rerank"):
+            url_key, token_key = f"runtime_{side}_base_url", f"runtime_{side}_token"
+            previous = values[url_key]
+            previous = previous.get_secret_value() if previous is not None else None
+            if (
+                url_key in clean
+                and clean[url_key] != previous
+                and not clean.get(token_key, "").strip()
+            ):
+                raise ValueError(
+                    "endpoint changes require an explicit replacement credential"
+                )
+        values.update(clean)
+        updated = Settings(_env_file=None, **values)
+        new_pipeline, new_store = build_runtime_state(updated)
+        with app.state.runtime_lock:
             old_store = app.state.store
             app.state.pipeline = new_pipeline
             app.state.store = new_store

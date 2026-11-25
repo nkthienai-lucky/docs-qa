@@ -94,6 +94,33 @@ def _make_citation_selection_handler(citations: list[Citation]):
     return handle_selection
 
 
+def _make_document_selection_handler(items: list[dict[str, Any]]):
+    """Return document choices and a readable summary of selected documents."""
+    documents = {str(item.get("doc_id", "")): item for item in items}
+    choices = []
+    for doc_id, item in documents.items():
+        source = str(item.get("source", ""))
+        status = str(item.get("status", "indexed"))
+        chunk_count = item.get("chunk_count", 0)
+        label = f"{source} ({doc_id}) · {status} · {chunk_count} chunks"
+        choices.append((label, doc_id))
+
+    def handle_selection(selected: list[str] | None) -> tuple[list[tuple[str, str]], str]:
+        selected_ids = [doc_id for doc_id in (selected or []) if doc_id in documents]
+        if not selected_ids:
+            detail = "No documents selected. All indexed documents will be searched."
+        else:
+            detail = "\n\n".join(
+                f"{documents[doc_id].get('source', '')} ({doc_id})\n"
+                f"Status: {documents[doc_id].get('status', 'indexed')}\n"
+                f"Chunks: {documents[doc_id].get('chunk_count', 0)}"
+                for doc_id in selected_ids
+            )
+        return choices, detail
+
+    return handle_selection
+
+
 def _make_ask_ui_handler(client: object):
     """Ask handler that also populates the selectable citation inspector."""
     def handle_ask(
@@ -342,13 +369,20 @@ def build_ui(api_base: str, client: object | None = None) -> gr.Blocks:
         documents = gr.CheckboxGroup(
             label="Limit search to these documents (optional)",
             choices=[],
-            info="Leave all unchecked to search every indexed document.",
+            info="Each option shows indexing status and chunk count. Leave all unchecked to search every indexed document.",
+        )
+        selected_documents = gr.Textbox(
+            label="Selected document details",
+            value="No documents selected. All indexed documents will be searched.",
+            lines=3,
+            interactive=False,
         )
         with gr.Row():
             refresh_button = gr.Button("Refresh document list", variant="secondary")
             document_status = gr.Textbox(
                 label="Document list status", interactive=False
             )
+            refresh_state = gr.State(value=False)
 
         gr.Markdown("## 2. Ask a question")
         question = gr.Textbox(
@@ -434,45 +468,47 @@ def build_ui(api_base: str, client: object | None = None) -> gr.Blocks:
                 "- **V2b · Hybrid, no reranking:** combines semantic and keyword search without the reranking step."
             )
 
-        def refresh_documents() -> tuple[Any, str]:
+        def refresh_documents() -> tuple[Any, str, bool]:
             try:
                 found = api.list_documents()
-                choices = [
-                    (
-                        f"{item.get('source', '')} ({item.get('doc_id', '')})",
-                        item.get("doc_id", ""),
-                    )
-                    for item in found
-                ]
+                choices, _ = _make_document_selection_handler(found)([])
                 return gr.update(choices=choices, value=[]), (
-                    f"{len(found)} document(s) ready."
+                    f"{len(found)} document(s) listed. Status and chunk counts appear beside each document."
                     if found
                     else "No indexed documents yet. Upload a PDF to get started."
-                )
-            except (ValueError, RuntimeError, OSError, http.client.HTTPException, urllib_error.URLError) as error:
+                ), True
+            except (ValueError, RuntimeError, OSError, http.client.HTTPException, urllib_error.URLError):
                 return gr.update(choices=[], value=[]), (
-                    f"Could not load documents: {_safe_error(error)}"
-                )
+                    "Could not load documents. Check the API connection and try refreshing."
+                ), False
 
-        def upload_document(filepath: str | None) -> tuple[str, Any, str, str]:
+        def upload_document(filepath: str | None) -> tuple[str | None, Any, str, str]:
             if not filepath:
-                return "", gr.update(), "", "Choose a PDF to upload."
+                return None, gr.update(), "", "Choose a PDF to upload."
             try:
                 result = api.upload_document(filepath)
-                group, list_status = refresh_documents()
+                group, list_status, list_succeeded = refresh_documents()
                 source = escape(
                     str(result.get("source", Path(filepath).name)), quote=True
                 )
-                if list_status.startswith("Could not load documents:"):
+                if not list_succeeded:
                     return (
                         "",
                         group,
                         list_status,
                         f"Uploaded {source}, but the document list did not refresh.",
                     )
-                return "", group, list_status, f"Uploaded and indexed {source}."
-            except (ValueError, RuntimeError, OSError, http.client.HTTPException, urllib_error.URLError) as error:
-                return "", gr.update(), "", f"Upload failed: {_safe_error(error)}"
+                return None, group, list_status, f"Uploaded and indexed {source}."
+            except (ValueError, RuntimeError, OSError, http.client.HTTPException, urllib_error.URLError):
+                return None, gr.update(), "", "Upload failed. Check that the PDF is valid and the API is available."
+
+        def show_selected_document(selected: list[str] | None) -> str:
+            try:
+                items = api.list_documents()
+                _, detail = _make_document_selection_handler(items)(selected)
+                return detail
+            except (ValueError, RuntimeError, OSError, http.client.HTTPException, urllib_error.URLError):
+                return "Could not load selected document details. Refresh the document list and try again."
 
         def show_selected_citation(
             selected: str | None, citations: list[Citation]
@@ -509,12 +545,17 @@ def build_ui(api_base: str, client: object | None = None) -> gr.Blocks:
 
         refresh_button.click(
             refresh_documents,
-            outputs=[documents, document_status],
+            outputs=[documents, document_status, refresh_state],
             show_progress="minimal",
+        )
+        documents.change(
+            show_selected_document,
+            inputs=[documents],
+            outputs=[selected_documents],
         )
         app.load(
             refresh_documents,
-            outputs=[documents, document_status],
+            outputs=[documents, document_status, refresh_state],
             show_progress="minimal",
         )
         upload_button.click(

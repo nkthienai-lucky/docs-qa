@@ -219,13 +219,31 @@ def test_client_filename_with_path_traversal_never_used_for_storage(env) -> None
     )
     assert stored_files == [f"uploads/{doc_id}.pdf"]
     body = response.json()
-    assert body == {
+    assert {key: value for key, value in body.items() if key != "timing_ms"} == {
         "doc_id": doc_id,
         "source": "escape.pdf",  # sanitized client name, display only
         "chunk_count": 1,
         "skipped": False,
     }
     assert env.store.documents[doc_id][0] == "escape.pdf"
+
+
+def test_upload_response_includes_stage_timings_in_milliseconds(env) -> None:
+    response = env.client.post(
+        "/documents", files={"file": ("timed.pdf", PDF_BYTES, "application/pdf")}
+    )
+
+    assert response.status_code == 201
+    timing_ms = response.json()["timing_ms"]
+    assert set(timing_ms) == {"total_ms", "parse_ms", "chunk_ms", "embed_ms", "store_ms"}
+    assert all(isinstance(value, float) and value >= 0 for value in timing_ms.values())
+
+
+def test_timing_helper_handles_missing_and_mapping_timings() -> None:
+    assert api_module._timing_ms(SimpleNamespace(doc_id="x")) == {}
+    assert api_module._timing_ms(
+        SimpleNamespace(timing={"total_s": 0.5})
+    ) == {"total_ms": 500.0}
 
 
 def test_upload_display_filename_is_safe_and_has_pdf_extension(env) -> None:
@@ -400,7 +418,7 @@ def test_runtime_composition_and_shutdown(monkeypatch, tmp_path):
     assert probes == ["runtime dimension probe"]
     pipeline = app.state.pipeline
     assert set(pipeline.retrievers) == {"v1", "v2a", "v2b", "v2b_norerank"}
-    assert pipeline.final_k == 5 and pipeline.generation_k == 1
+    assert pipeline.final_k == 5 and pipeline.generation_k == 5
     with TestClient(app) as client:
         assert client.get("/health").status_code == 200
         assert not store.closed
@@ -418,6 +436,18 @@ def test_runtime_startup_failure_closes_and_hides_context(monkeypatch, tmp_path)
     assert store.closed
     assert caught.value.__context__ is None
     assert "sentinel" not in "".join(traceback.format_exception(caught.value))
+
+
+def test_uninitialized_app_is_not_ready_but_health_remains_live(env):
+    response = env.client.get("/ready")
+    assert response.status_code == 503
+    assert response.json() == {
+        "config": "unverified",
+        "index": "unverified",
+        "database": "unavailable",
+        "providers": "unverified",
+    }
+    assert env.client.get("/health").status_code == 200
 
 
 def test_readiness_is_not_provider_liveness(monkeypatch, tmp_path):
@@ -513,6 +543,40 @@ def test_config_endpoint_rebuilds_runtime_and_closes_old_store(tmp_path, monkeyp
     assert len(stores) == 2
 
 
+def test_config_endpoint_rejects_empty_payload_and_invalid_credentials(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("DOCSQA_ADMIN_TOKEN", "test-admin")
+    monkeypatch.setenv("RUNTIME_CONFIG_EDITABLE", "true")
+    calls = []
+    pipeline = SimpleNamespace(retrievers={"v1": object()})
+    store = SimpleNamespace(close=lambda: None, check_ready=lambda: True)
+    app = create_app(pipeline, store, tmp_path, configurator=calls.append)
+    with TestClient(app, client=("127.0.0.1", 123)) as client:
+        for headers in (
+            {},
+            {"Authorization": "Bearer wrong"},
+            {"Authorization": "Basic test-admin"},
+        ):
+            response = client.post(
+                "/config", json={"runtime_chat_token": "token"}, headers=headers
+            )
+            assert response.status_code == 403
+        response = client.post(
+            "/config", json={}, headers={"Authorization": "Bearer test-admin"}
+        )
+        assert response.status_code == 400
+    assert calls == []
+
+
+def test_ask_rejects_oversized_question_without_calling_pipeline(env):
+    response = env.client.post(
+        "/ask", json={"question": "x" * (api_module.MAX_QUESTION_LENGTH + 1)}
+    )
+    assert response.status_code == 422
+    assert env.pipeline.calls == []
+
+
 def test_config_endpoint_allows_private_gateway_but_not_public_client(tmp_path, monkeypatch):
     monkeypatch.setenv("DOCSQA_ADMIN_TOKEN", "test-admin")
     from fastapi.testclient import TestClient
@@ -523,6 +587,16 @@ def test_config_endpoint_allows_private_gateway_but_not_public_client(tmp_path, 
     app = create_app(pipeline, store, tmp_path, configurator=lambda payload: None)
     monkeypatch.setenv("RUNTIME_CONFIG_EDITABLE", "true")
     with TestClient(app, client=("172.18.0.1", 123)) as client:
-        assert client.post("/config", json={}, headers={"Authorization": "Bearer test-admin"}).status_code == 200
+        response = client.post(
+            "/config",
+            json={"runtime_chat_model": "test"},
+            headers={"Authorization": "Bearer test-admin"},
+        )
+        assert response.status_code == 200
     with TestClient(app, client=("8.8.8.8", 123)) as client:
-        assert client.post("/config", json={}, headers={"Authorization": "Bearer test-admin"}).status_code == 403
+        response = client.post(
+            "/config",
+            json={"runtime_chat_model": "test"},
+            headers={"Authorization": "Bearer test-admin"},
+        )
+        assert response.status_code == 403

@@ -87,7 +87,10 @@ def parse_pdf(path: Path, max_pages: int = 300, timeout_s: int = 300) -> list[Bl
         raise IngestError("parse timed out")
     if not path.exists() or path.suffix.lower() != ".pdf":
         raise IngestError("input must be an existing PDF")
-    data = path.read_bytes()
+    try:
+        data = path.read_bytes()
+    except OSError as error:
+        raise IngestError(f"cannot read PDF {path.name}: {error}") from error
     if not data.startswith(b"%PDF-"):
         raise IngestError("input is not a PDF")
     if b"/Encrypt" in data[:100_000]:

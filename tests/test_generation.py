@@ -95,6 +95,20 @@ def test_injected_instruction_stays_inside_context_block_and_prompt_marks_it_dat
     assert "câu hỏi chính" in tail
 
 
+def test_build_messages_includes_evidence_first_directive() -> None:
+    messages = build_messages("câu hỏi", [make_hit("văn bản có bằng chứng")])
+    system = messages[0]["content"]
+
+    assert "trả lời trực tiếp câu hỏi" in system
+    assert "dùng ngay" in system
+    assert "trích dẫn" in system
+    assert "mọi đoạn" in system
+    assert "Nếu các đoạn văn bản không chứa đủ thông tin để trả lời" in system
+    assert "Chỉ khi không có đoạn nào" not in system
+    assert "thông tin liên quan" not in system
+    assert ABSTAIN in system
+
+
 def test_parse_answer_ignores_out_of_range_citations() -> None:
     raw = "Đáp án một [2] và sai [5], lặp lại [2]."
     parsed = parse_answer(raw, n_contexts=3)

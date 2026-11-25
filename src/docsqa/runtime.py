@@ -83,6 +83,9 @@ def validate_runtime_profile(settings: Settings) -> None:
                         valid_cloudflare = (
                             parsed.scheme == "https"
                             and bool(parsed.hostname)
+                            and (parsed.port is None or 0 < parsed.port <= 65535)
+                            and parsed.username is None
+                            and parsed.password is None
                             and parsed.path.rstrip("/").endswith("/ai/run")
                             and not parsed.query
                             and not parsed.fragment

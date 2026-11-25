@@ -7,6 +7,7 @@ from docsqa.corpus import normalize_text
 from docsqa.generation import ABSTAIN
 from docsqa.pipeline import AnswerResponse, Pipeline
 from docsqa.retrieval import VectorRetriever
+from docsqa.settings import Settings
 from docsqa.store import Hit
 
 DIM = 4
@@ -64,6 +65,18 @@ class FakeGenerator:
     def generate(self, messages: list[dict[str, str]]) -> str:
         self.calls.append(messages)
         return self.reply
+
+
+class ScriptedGenerator:
+    """Returns replies in order and records every prompt it receives."""
+
+    def __init__(self, replies: list[str]) -> None:
+        self.replies = replies
+        self.calls: list[list[dict[str, str]]] = []
+
+    def generate(self, messages: list[dict[str, str]]) -> str:
+        self.calls.append(messages)
+        return self.replies[len(self.calls) - 1]
 
 
 def _chunk(ordinal: int, text: str, page: int = 1, section: str | None = None) -> Chunk:
@@ -174,6 +187,38 @@ def test_generation_k_limits_prompt_but_keeps_retrieval_snapshot() -> None:
     assert generator.calls[0][-1]["content"].count("<context id=") == 1
 
 
+def test_evidence_at_rank_three_reaches_generator_by_default() -> None:
+    store, embedder = FakeStore(), FakeEmbedder()
+    question = "what does the vocabulary unit cover?"
+    qvec = [1.0, 0.0, 0.0, 0.0]
+    embedder.learn(question, qvec)
+    evidence = "The vocabulary unit covers 500 essential words."
+    rows = [
+        ("first filler", 0.95),
+        ("second filler", 0.90),
+        (evidence, 0.85),
+        ("fourth filler", 0.80),
+        ("fifth filler", 0.75),
+    ]
+    for ordinal, (text, score) in enumerate(rows):
+        store.index(_chunk(ordinal, text), qvec, score)
+    generator = FakeGenerator("It covers 500 words [3].")
+    pipeline = Pipeline(
+        {"v1": VectorRetriever(store, embedder, top_k=10)},
+        generator,
+        final_k=5,
+        generation_k=Settings(_env_file=None).generation_k,
+    )
+
+    response = pipeline.ask(question, config="v1")
+
+    user = generator.calls[0][-1]["content"]
+    assert user.count("<context id=") >= 3
+    assert evidence in user
+    assert not response.abstained
+    assert [citation.chunk_id for citation in response.citations] == ["doc:2"]
+
+
 def test_pipeline_default_config_is_v2a() -> None:
     store, embedder = FakeStore(), FakeEmbedder()
     question = "what does the vocabulary unit cover?"
@@ -196,7 +241,43 @@ def test_pipeline_default_config_is_v2a() -> None:
     assert response.retrieval.configuration == "v2a"
 
 
-def test_single_generation_context_without_citation_remains_uncited() -> None:
+def test_non_abstain_answer_without_citation_marker_abstains() -> None:
+    chunk = _chunk(0, "Evidence")
+    generator = FakeGenerator("An unsupported answer")
+    pipeline = Pipeline({"v1": object()}, generator, final_k=5)
+
+    response = pipeline.ask("question", config="v1", hits=[Hit(chunk, 0.9)])
+
+    assert response.abstained is True
+    assert response.answer == ABSTAIN
+    assert response.citations == []
+
+
+def test_non_abstain_answer_with_only_out_of_range_citation_abstains() -> None:
+    chunk = _chunk(0, "Evidence")
+    generator = FakeGenerator("An unsupported answer [2]")
+    pipeline = Pipeline({"v1": object()}, generator, final_k=5)
+
+    response = pipeline.ask("question", config="v1", hits=[Hit(chunk, 0.9)])
+
+    assert response.abstained is True
+    assert response.answer == ABSTAIN
+    assert response.citations == []
+
+
+def test_answer_with_valid_and_out_of_range_citations_uses_valid_citation() -> None:
+    chunk = _chunk(0, "Evidence")
+    generator = FakeGenerator("Supported answer [1] [2]")
+    pipeline = Pipeline({"v1": object()}, generator, final_k=5)
+
+    response = pipeline.ask("question", config="v1", hits=[Hit(chunk, 0.9)])
+
+    assert response.abstained is False
+    assert response.answer == "Supported answer [1] [2]"
+    assert [citation.chunk_id for citation in response.citations] == ["doc:0"]
+
+
+def test_non_abstain_answer_without_citation_abstains_even_with_single_context() -> None:
     store, embedder = FakeStore(), FakeEmbedder()
     question = "what does this phrase mean?"
     qvec = [1.0, 0.0, 0.0, 0.0]
@@ -212,8 +293,56 @@ def test_single_generation_context_without_citation_remains_uncited() -> None:
 
     response = pipeline.ask(question, config="v1")
 
-    assert response.answer == "It means to enjoy something."
+    assert response.answer == ABSTAIN
+    assert response.abstained is True
     assert response.citations == []
+
+
+def test_pipeline_rejects_hits_outside_requested_document_filter() -> None:
+    allowed = _chunk(0, "allowed evidence")
+    foreign = Chunk(
+        chunk_id="foreign:0", doc_id="foreign", text="foreign secret", page_start=1,
+        page_end=1, section=None, ordinal=0,
+    )
+
+    class LeakyRetriever:
+        def retrieve(self, query, doc_ids=None):
+            return [Hit(foreign, 0.9), Hit(allowed, 0.8)]
+
+    generator = FakeGenerator("Answer [1]")
+    pipeline = Pipeline({"v1": LeakyRetriever()}, generator, final_k=5)
+
+    response = pipeline.ask("question", config="v1", doc_ids=["doc"])
+
+    assert response.retrieval.candidates == ["doc:0"]
+    assert [citation.source for citation in response.citations] == ["doc"]
+    assert "foreign secret" not in generator.calls[0][-1]["content"]
+
+
+def test_synthetic_product_documents_stay_isolated_end_to_end() -> None:
+    product_a = Chunk(
+        chunk_id="product-a:0", doc_id="product-a", text="Model A uses a 12V battery.",
+        page_start=1, page_end=1, section="Power", ordinal=0,
+    )
+    product_b = Chunk(
+        chunk_id="product-b:0", doc_id="product-b", text="Model B uses a 24V battery.",
+        page_start=1, page_end=1, section="Power", ordinal=0,
+    )
+
+    class CombinedRetriever:
+        def retrieve(self, query, doc_ids=None):
+            rows = [Hit(product_a, 0.9), Hit(product_b, 0.8)]
+            return rows if doc_ids is None else [h for h in rows if h.chunk.doc_id in doc_ids]
+
+    generator = FakeGenerator("Model A uses a 12V battery [1].")
+    pipeline = Pipeline({"v1": CombinedRetriever()}, generator, final_k=5)
+
+    response = pipeline.ask("What battery does Model A use?", "v1", ["product-a"])
+
+    assert not response.abstained
+    assert response.retrieval.candidates == ["product-a:0"]
+    assert [citation.source for citation in response.citations] == ["product-a"]
+    assert "24V" not in generator.calls[0][-1]["content"]
 
 
 def test_generation_k_must_not_exceed_final_k() -> None:
@@ -294,3 +423,120 @@ def test_diacritic_less_and_nfd_query_hit_same_chunk_as_nfc() -> None:
     assert nfd not in user_contents[1]  # the NFD variant was folded to NFC
     assert bare in user_contents[2]
     assert all("cau hoi" not in content for content in user_contents[:2])
+
+
+def test_strong_top_evidence_retries_abstention_and_cites_first_hit() -> None:
+    first, second = _chunk(0, "Strong evidence"), _chunk(1, "Weak evidence")
+    generator = ScriptedGenerator([ABSTAIN, "Strong answer [1]."])
+    pipeline = Pipeline({"v1": object()}, generator, final_k=5)
+    hits = [Hit(first, 1.0), Hit(second, 0.1)]  # ratio exactly 10
+
+    response = pipeline.ask("question", config="v1", hits=hits)
+
+    assert response.abstained is False
+    assert response.answer == "Strong answer [1]."
+    assert [citation.chunk_id for citation in response.citations] == ["doc:0"]
+    assert response.retrieval.candidates == ["doc:0", "doc:1"]
+    assert response.retrieval.scores == [1.0, 0.1]
+    assert len(generator.calls) == 2
+    assert generator.calls[0][-1]["content"].count("<context id=") == 2
+    assert generator.calls[1][-1]["content"].count("<context id=") == 1
+
+
+def test_strong_evidence_retries_with_only_top_chunk_when_abstaining() -> None:
+    first = _chunk(0, "Four corner correspondences solve a homography before OCR.")
+    second = _chunk(1, "Unrelated interview preparation notes.")
+    generator = ScriptedGenerator([ABSTAIN, "Four correspondences determine the homography [1]."])
+    pipeline = Pipeline({"v1": object()}, generator, final_k=5)
+
+    response = pipeline.ask(
+        "How does perspective correction work?",
+        config="v1",
+        hits=[Hit(first, 0.8), Hit(second, 0.01)],
+    )
+
+    assert response.abstained is False
+    assert response.answer == "Four correspondences determine the homography [1]."
+    assert [citation.chunk_id for citation in response.citations] == ["doc:0"]
+    assert response.retrieval.candidates == ["doc:0", "doc:1"]
+    assert len(generator.calls) == 2
+    assert generator.calls[1][-1]["content"].count("<context id=") == 1
+    assert "Four corner correspondences" in generator.calls[1][-1]["content"]
+    assert "Unrelated interview preparation notes" not in generator.calls[1][-1]["content"]
+
+
+def test_ratio_below_ten_does_not_retry_abstention() -> None:
+    first, second = _chunk(0, "Strong evidence"), _chunk(1, "Weak evidence")
+    generator = ScriptedGenerator([ABSTAIN, "Should never be used [1]."])
+    pipeline = Pipeline({"v1": object()}, generator, final_k=5)
+
+    response = pipeline.ask(
+        "question", config="v1", hits=[Hit(first, 1.0), Hit(second, 0.11)]
+    )
+
+    assert response.abstained is True
+    assert response.answer == ABSTAIN
+    assert response.citations == []
+    assert len(generator.calls) == 1
+
+
+def test_retry_that_abstains_returns_abstention_with_original_snapshot() -> None:
+    first, second = _chunk(0, "Strong evidence"), _chunk(1, "Weak evidence")
+    generator = ScriptedGenerator([ABSTAIN, ABSTAIN])
+    pipeline = Pipeline({"v1": object()}, generator, final_k=5)
+
+    response = pipeline.ask(
+        "question", config="v1", hits=[Hit(first, 1.0), Hit(second, 0.05)]
+    )
+
+    assert response.abstained is True
+    assert response.answer == ABSTAIN
+    assert response.citations == []
+    assert response.retrieval.candidates == ["doc:0", "doc:1"]
+    assert response.retrieval.scores == [1.0, 0.05]
+    assert len(generator.calls) == 2
+
+
+def test_single_generation_hit_does_not_retry_abstention() -> None:
+    generator = ScriptedGenerator([ABSTAIN, "Should never be used [1]."])
+    pipeline = Pipeline({"v1": object()}, generator, final_k=5, generation_k=1)
+
+    response = pipeline.ask(
+        "question",
+        config="v1",
+        hits=[Hit(_chunk(0, "Only evidence"), 1.0), Hit(_chunk(1, "Other"), 0.01)],
+    )
+
+    assert response.abstained is True
+    assert len(generator.calls) == 1
+
+
+def test_answered_first_response_does_not_retry() -> None:
+    first, second = _chunk(0, "Strong evidence"), _chunk(1, "Weak evidence")
+    generator = ScriptedGenerator(["Answered [1].", ABSTAIN])
+    pipeline = Pipeline({"v1": object()}, generator, final_k=5)
+
+    response = pipeline.ask(
+        "question", config="v1", hits=[Hit(first, 1.0), Hit(second, 0.05)]
+    )
+
+    assert response.abstained is False
+    assert response.answer == "Answered [1]."
+    assert len(generator.calls) == 1
+
+
+def test_zero_top_and_second_scores_do_not_retry() -> None:
+    first, second = _chunk(0, "Zero-score evidence"), _chunk(1, "Other zero evidence")
+    generator = ScriptedGenerator([ABSTAIN, "Should never be used [1]."])
+    pipeline = Pipeline({"v1": object()}, generator, final_k=5)
+
+    response = pipeline.ask(
+        "question", config="v1", hits=[Hit(first, 0.0), Hit(second, 0.0)]
+    )
+
+    assert response.abstained is True
+    assert response.answer == ABSTAIN
+    assert response.citations == []
+    assert response.retrieval.candidates == ["doc:0", "doc:1"]
+    assert response.retrieval.scores == [0.0, 0.0]
+    assert len(generator.calls) == 1

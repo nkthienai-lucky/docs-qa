@@ -110,9 +110,11 @@ class Pipeline:
             return _abstain(config)
 
         if hits is None:
-            hits = self.retrievers[config].retrieve(normalized_question, doc_ids)[
-                : self.final_k
-            ]
+            hits = self.retrievers[config].retrieve(normalized_question, doc_ids)
+            if doc_ids is not None:
+                allowed = set(doc_ids)
+                hits = [hit for hit in hits if hit.chunk.doc_id in allowed]
+            hits = hits[: self.final_k]
         elif len(hits) > self.final_k:
             raise ValueError("provided hits cannot exceed final_k")
         if not hits:
@@ -123,9 +125,31 @@ class Pipeline:
         raw = self.generator.generate(messages)
         parsed = parse_answer(raw, n_contexts=len(generation_hits))
         if parsed.abstained:
+            if (
+                len(generation_hits) > 1
+                and (generation_hits[0].score > 0 or generation_hits[1].score > 0)
+                and generation_hits[0].score >= 10 * generation_hits[1].score
+            ):
+                retry_raw = self.generator.generate(
+                    build_messages(normalized_question, generation_hits[:1])
+                )
+                retry_parsed = parse_answer(retry_raw, n_contexts=1)
+                if retry_parsed.cited:
+                    return AnswerResponse(
+                        answer=retry_parsed.text,
+                        abstained=False,
+                        citations=[_citation(generation_hits[0])],
+                        retrieval=RetrievalInfo(
+                            configuration=config,
+                            candidates=[hit.chunk.chunk_id for hit in hits],
+                            scores=[hit.score for hit in hits],
+                        ),
+                    )
             return _abstain(config, hits)
 
         cited_indices = parsed.cited
+        if not cited_indices:
+            return _abstain(config, hits)
         answer = parsed.text
         citations = [_citation(generation_hits[index - 1]) for index in cited_indices]
         return AnswerResponse(

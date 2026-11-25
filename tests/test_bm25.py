@@ -58,6 +58,19 @@ def test_bm25_is_diacritic_insensitive_for_query() -> None:
     assert hits[0][0] == "doc:0"
 
 
+def test_bm25_filtered_search_never_returns_other_documents() -> None:
+    chunks = [
+        _chunk(0, "exact rare identifier ZX-441", doc_id="allowed"),
+        _chunk(0, "exact rare identifier ZX-441", doc_id="private"),
+    ]
+    index = BM25Index.build(chunks)
+
+    hits = index.search_filtered("ZX-441", k=10, doc_ids=["allowed"])
+
+    assert hits
+    assert [chunk_id for chunk_id, _ in hits] == ["allowed:0"]
+
+
 def test_bm25_idf_downweights_common_syllables() -> None:
     # "và" appears in every chunk (a stopword-like syllable), "trả" in two.
     # The chunk-specific "lãi suất" must dominate scoring: the query
