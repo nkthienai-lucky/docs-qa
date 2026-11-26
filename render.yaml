@@ -13,7 +13,7 @@ services:
       - key: RUNTIME_PROFILE
         value: cloud
       - key: RUNTIME_DEPLOYMENT_APPROVED
-        value: "false"
+        sync: false
       - key: RUNTIME_GENERATION_PROVIDER
         value: openai_compatible
       - key: RUNTIME_EMBEDDING_PROVIDER

@@ -198,8 +198,13 @@ def run_configs(
     configs: list[RunConfig] | Mapping[str, RunConfig],
     log: RunLog,
     checkpoint_dir: Path | None = None,
+    *, split_path: Path | None = None,
 ) -> dict[str, list[SampleResult]]:
     """Validate comparable configs and checkpoint dev results before judging."""
+    if split_path is not None:
+        from .dataset import verify_split
+
+        verify_split(questions, split_path)
     values = _config_values(configs)
     validate_comparable_configs(values)
     if len({config.split for config in values}) != 1:
@@ -214,6 +219,9 @@ def run_configs(
     split = values[0].split
     if any(question.split != split for question in questions):
         raise ValueError("question split does not match run configs")
+    question_ids = [question.id for question in questions]
+    if len(question_ids) != len(set(question_ids)):
+        raise ValueError("split contains duplicate question IDs")
 
     if split == "held_out":
         expected = {"v1", "v2a", "v2b", "v2b_norerank"}
@@ -227,10 +235,7 @@ def run_configs(
                 "held-out configurations already recorded: "
                 + ", ".join(sorted(repeated))
             )
-        if (
-            log.held_out_ids
-            and {question.id for question in questions} != log.held_out_ids
-        ):
+        if log.held_out_ids and set(question_ids) != log.held_out_ids:
             raise ValueError("held-out questions do not match frozen split")
         # Consume every held-out configuration before the first retrieval. An
         # interrupted batch is therefore never eligible for a partial retry.
@@ -281,6 +286,7 @@ def run_held_out_once(
     configs: list[RunConfig] | Mapping[str, RunConfig],
     log: RunLog,
     checkpoint_dir: Path | None = None,
+    *, split_path: Path | None = None,
 ) -> dict[str, list[SampleResult]]:
     values = _config_values(configs)
     expected = {"v1", "v2a", "v2b", "v2b_norerank"}
@@ -288,7 +294,9 @@ def run_held_out_once(
         raise ValueError("held-out batch must include all four protocol configurations")
     if any(config.split != "held_out" for config in values):
         raise ValueError("held-out batch configs must use held_out split")
-    return run_configs(questions, pipeline, values, log, checkpoint_dir=checkpoint_dir)
+    return run_configs(
+        questions, pipeline, values, log, checkpoint_dir=checkpoint_dir, split_path=split_path
+    )
 
 
 def score_run(

@@ -10,6 +10,10 @@ from .store import Hit
 _EXCERPT_MAX = 200
 
 
+class PromptBudgetError(ValueError):
+    """The question and selected contexts exceed the prompt budget."""
+
+
 def make_excerpt(text: str, max_chars: int = _EXCERPT_MAX) -> str:
     """First ~max_chars chars of the normalized text, cut at a word boundary."""
     normalized = normalize_text(text)
@@ -33,6 +37,7 @@ class Citation:
     section: str | None
     chunk_id: str
     excerpt: str
+    context_index: int = 1
 
 
 @dataclass(frozen=True)
@@ -50,7 +55,7 @@ class AnswerResponse:
     retrieval: RetrievalInfo
 
 
-def _citation(hit: Hit) -> Citation:
+def _citation(hit, context_index: int = 1) -> Citation:
     return Citation(
         source=hit.chunk.doc_id,
         page_start=hit.chunk.page_start,
@@ -58,6 +63,7 @@ def _citation(hit: Hit) -> Citation:
         section=hit.chunk.section,
         chunk_id=hit.chunk.chunk_id,
         excerpt=make_excerpt(hit.chunk.text),
+        context_index=context_index,
     )
 
 
@@ -86,15 +92,19 @@ class Pipeline:
         generator,
         final_k: int = 5,
         generation_k: int | None = None,
+        prompt_token_budget: int | None = None,
     ) -> None:
         if final_k <= 0:
             raise ValueError("final_k must be positive")
         if generation_k is not None and not 0 < generation_k <= final_k:
             raise ValueError("generation_k must be between 1 and final_k")
+        if prompt_token_budget is not None and prompt_token_budget <= 0:
+            raise ValueError("prompt_token_budget must be positive")
         self.retrievers = retrievers
         self.generator = generator
         self.final_k = final_k
         self.generation_k = generation_k or final_k
+        self.prompt_token_budget = prompt_token_budget
 
     def ask(
         self,
@@ -115,13 +125,23 @@ class Pipeline:
                 allowed = set(doc_ids)
                 hits = [hit for hit in hits if hit.chunk.doc_id in allowed]
             hits = hits[: self.final_k]
-        elif len(hits) > self.final_k:
-            raise ValueError("provided hits cannot exceed final_k")
+        else:
+            if len(hits) > self.final_k:
+                raise ValueError("provided hits cannot exceed final_k")
+            if doc_ids is not None:
+                allowed = set(doc_ids)
+                hits = [hit for hit in hits if hit.chunk.doc_id in allowed]
         if not hits:
             return _abstain(config)
 
         generation_hits = hits[: self.generation_k]
         messages = build_messages(normalized_question, generation_hits)
+        if self.prompt_token_budget is not None:
+            approximate_tokens = sum(len(message["content"].split()) for message in messages)
+            if approximate_tokens > self.prompt_token_budget:
+                raise PromptBudgetError(
+                    f"question and contexts exceed the prompt budget of {self.prompt_token_budget}"
+                )
         raw = self.generator.generate(messages)
         parsed = parse_answer(raw, n_contexts=len(generation_hits))
         if parsed.abstained:
@@ -134,11 +154,11 @@ class Pipeline:
                     build_messages(normalized_question, generation_hits[:1])
                 )
                 retry_parsed = parse_answer(retry_raw, n_contexts=1)
-                if retry_parsed.cited:
+                if retry_parsed.cited and not retry_parsed.invalid_cited:
                     return AnswerResponse(
                         answer=retry_parsed.text,
                         abstained=False,
-                        citations=[_citation(generation_hits[0])],
+                        citations=[_citation(generation_hits[0], 1)],
                         retrieval=RetrievalInfo(
                             configuration=config,
                             candidates=[hit.chunk.chunk_id for hit in hits],
@@ -148,10 +168,12 @@ class Pipeline:
             return _abstain(config, hits)
 
         cited_indices = parsed.cited
-        if not cited_indices:
+        if not cited_indices or parsed.invalid_cited:
             return _abstain(config, hits)
         answer = parsed.text
-        citations = [_citation(generation_hits[index - 1]) for index in cited_indices]
+        citations = [
+            _citation(generation_hits[index - 1], index) for index in cited_indices
+        ]
         return AnswerResponse(
             answer=answer,
             abstained=False,

@@ -265,16 +265,16 @@ def test_non_abstain_answer_with_only_out_of_range_citation_abstains() -> None:
     assert response.citations == []
 
 
-def test_answer_with_valid_and_out_of_range_citations_uses_valid_citation() -> None:
+def test_answer_with_valid_and_out_of_range_citations_abstains() -> None:
     chunk = _chunk(0, "Evidence")
     generator = FakeGenerator("Supported answer [1] [2]")
     pipeline = Pipeline({"v1": object()}, generator, final_k=5)
 
     response = pipeline.ask("question", config="v1", hits=[Hit(chunk, 0.9)])
 
-    assert response.abstained is False
-    assert response.answer == "Supported answer [1] [2]"
-    assert [citation.chunk_id for citation in response.citations] == ["doc:0"]
+    assert response.abstained is True
+    assert response.answer == ABSTAIN
+    assert response.citations == []
 
 
 def test_non_abstain_answer_without_citation_abstains_even_with_single_context() -> None:

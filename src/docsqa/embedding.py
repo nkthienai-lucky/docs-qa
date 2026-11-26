@@ -145,8 +145,29 @@ class OllamaEmbedder:
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with urlopen(request, timeout=self.timeout) as response:
-            body = json.loads(response.read().decode("utf-8"))
-        vectors = body["embeddings"]
-        self.dim = len(vectors[0])
-        return [l2_normalize(vector) for vector in vectors]
+        try:
+            with urlopen(request, timeout=self.timeout) as response:
+                body = json.loads(response.read().decode("utf-8"))
+            raw_vectors = body["embeddings"]
+            if not isinstance(raw_vectors, list) or len(raw_vectors) != len(texts):
+                raise ValueError
+            dimension = self.dim or len(raw_vectors[0])
+            vectors: list[list[float]] = []
+            for raw in raw_vectors:
+                if (
+                    not isinstance(raw, list)
+                    or len(raw) != dimension
+                    or not raw
+                    or any(type(x) not in (int, float) or not math.isfinite(x) for x in raw)
+                ):
+                    raise ValueError
+                scale = max(abs(x) for x in raw)
+                if scale == 0:
+                    raise ValueError
+                scaled = [x / scale for x in raw]
+                norm = math.sqrt(sum(x * x for x in scaled))
+                vectors.append([x / norm for x in scaled])
+        except Exception:  # noqa: BLE001 - provider errors may contain sensitive data
+            raise EmbeddingError("embedding provider request failed") from None
+        self.dim = dimension
+        return vectors

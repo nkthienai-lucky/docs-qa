@@ -130,7 +130,7 @@ def test_packaging_contract():
         "/var/data",
         "/var/data/uploads",
         "RUNTIME_DEPLOYMENT_APPROVED",
-        '"false"',
+        "sync: false",
         "numInstances: 1",
     ]:
         assert text in render
@@ -231,10 +231,11 @@ def test_vps_compose_is_private_and_opt_in():
     config = yaml.safe_load((ROOT / "compose.vps.yaml").read_text())
     api = config["services"]["api"]
     ui = config["services"]["ui"]
-    assert api["image"] == ui["image"] == "${DOCSQA_IMAGE:-docsqa-vps:ui}"
+    assert api["image"] == ui["image"] == "${DOCSQA_IMAGE:?Set DOCSQA_IMAGE in private .env.vps}"
     assert ui["environment"]["DOCSQA_UI_HOST"] == "0.0.0.0"
     assert ui["ports"] == ["127.0.0.1:7860:7860"]
-    assert ui["env_file"] == api["env_file"] == [".env.vps"]
+    assert "env_file" not in ui
+    assert api["env_file"] == [".env.vps"]
     assert ui["profiles"] == ["runtime"]
     db = config["services"]["db"]
     assert api["ports"] == ["127.0.0.1:8001:8000"]

@@ -14,6 +14,60 @@ class IngestError(ValueError):
     pass
 
 
+def _item_blocks(item: Any) -> list[tuple[str, int | None, str | None]]:
+    label = str(getattr(item, "label", "")).lower()
+    raw_text = getattr(item, "text", None)
+    if "table" in label:
+        cells = getattr(getattr(item, "data", None), "table_cells", []) or []
+        ordered = sorted(
+            cells, key=lambda cell: (getattr(cell, "start_row", 0), getattr(cell, "start_col", 0))
+        )
+        entries = []
+        for cell in ordered:
+            text = normalize_text(str(getattr(cell, "text", "")))
+            if not text:
+                continue
+            cell_pages = [
+                getattr(prov, "page_no", 0)
+                for prov in (getattr(cell, "prov", None) or [])
+            ]
+            entries.append((text, cell_pages[0] if cell_pages else None))
+        texts = [text for text, _ in entries]
+    else:
+        entries = []
+        texts = [normalize_text(str(raw_text))] if raw_text and str(raw_text).strip() else []
+    heading = texts[0] if "section_header" in label or "heading" in label else None
+    provenance = getattr(item, "prov", None) or []
+    pages = [getattr(prov, "page_no", None) for prov in provenance]
+    pages = [page for page in pages if isinstance(page, int)]
+    if not pages and not any(page is not None for _, page in entries):
+        return []
+    spans = [
+        getattr(prov, "charspan", None)
+        for prov in provenance
+        if isinstance(getattr(prov, "page_no", None), int)
+    ]
+    if len(texts) == 1 and len(pages) > 1 and all(
+        span is not None and hasattr(span, "start") and hasattr(span, "end") for span in spans
+    ):
+        full = str(raw_text)
+        return [
+            (normalize_text(full[span.start : span.end]), page, heading)
+            for span, page in zip(spans, pages)
+            if full[span.start : span.end].strip()
+        ]
+    if "table" in label:
+        return [(text, page if page is not None else pages[0], heading) for text, page in entries]
+    return [(text, pages[0], heading) for text in texts]
+
+
+def _blocks_from_items(items: Any) -> list[tuple[str, int | None, str | None]]:
+    blocks: list[tuple[str, int | None, str | None]] = []
+    for item in items:
+        blocks.extend(_item_blocks(item))
+    return blocks
+
+
 def pipeline_options() -> Any:
     import torch
     from docling.datamodel.accelerator_options import AcceleratorOptions
@@ -37,20 +91,8 @@ def _parse_worker(path_str: str, queue: Any) -> None:
         )
         result = converter.convert(Path(path_str))
         document = result.document
-        blocks: list[tuple[str, int, str | None]] = []
-        for item, _level in document.iterate_items():
-            text = getattr(item, "text", None)
-            if not text or not str(text).strip():
-                continue
-            provenance = getattr(item, "prov", None) or []
-            pages = [getattr(prov, "page_no", None) for prov in provenance]
-            pages = [page for page in pages if isinstance(page, int)]
-            page = pages[0] if pages else None
-            if page is None:
-                continue
-            label = str(getattr(item, "label", ""))
-            heading = normalize_text(str(text)) if "heading" in label.lower() else None
-            blocks.append((normalize_text(str(text)), page, heading))
+        items = [item for item, _level in document.iterate_items()]
+        blocks = _blocks_from_items(items)
         queue.put(("ok", blocks, len(getattr(document, "pages", {}))))
     except (ValueError, RuntimeError, OSError, ImportError, AttributeError, TypeError) as exc:
         queue.put(("error", f"{type(exc).__name__}: {exc}"))
@@ -72,13 +114,8 @@ def _collect_worker_result(process: mp.Process, queue: Any, timeout_s: int) -> A
                 process.join()
                 raise IngestError("parser worker exited without text")
             continue
-        while process.is_alive():
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                process.terminate()
-                process.join()
-                raise IngestError("parse timed out")
-            process.join(timeout=min(0.1, remaining))
+        # The full result is already in hand. Do not discard it because a
+        # worker is slow to release model resources after queue.put().
         return message
 
 
@@ -101,6 +138,8 @@ def parse_pdf(path: Path, max_pages: int = 300, timeout_s: int = 300) -> list[Bl
     process = context.Process(target=_parse_worker, args=(str(path), queue))
     process.start()
     message = _collect_worker_result(process, queue, timeout_s)
+    if process.is_alive():
+        process.terminate()
     if message[0] == "error":
         raise IngestError(message[1])
     _, raw_blocks, page_count = message

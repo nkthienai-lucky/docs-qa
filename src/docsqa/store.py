@@ -329,7 +329,12 @@ class VectorStore:
         """
         conn = self._connection()
         with conn.transaction():
-            if doc_ids is not None:
+            if doc_ids is None:
+                # A default ef_search of 40 can truncate a request for 50
+                # candidates when PostgreSQL picks an HNSW scan. The bound is
+                # only used for this transaction.
+                conn.execute(f"SET LOCAL hnsw.ef_search = {max(1, min(1000, k))}")
+            else:
                 conn.execute("SET LOCAL hnsw.iterative_scan = strict_order")
             rows = conn.execute(query, params).fetchall()
         return [

@@ -14,12 +14,17 @@ eval/runs.jsonl
 eval/dev-results.jsonl
 eval/results/
 eval/recovery/
+eval/recover_stage3_dev.py
 eval/*-recovery-candidate.jsonl
 eval/*-recovery-candidate.json
 eval/protocol-v2/runs.jsonl
 eval/protocol-v2/results/
 eval/protocol-v2/cache/
 eval/protocol-v2/report/
+# Local-only raw eval evidence: contains corpus excerpts.
+eval/protocol-v2/**/per-question.csv
+eval/protocol-v2/rerun-gpu-*/*-held_out.json
+eval/protocol-v2/scores-api/rerun-gpu-*/*-held_out.json
 eval/held-out-results.jsonl
 eval/judge_labels.jsonl
 results/

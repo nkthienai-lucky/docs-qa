@@ -164,11 +164,24 @@ def _split_hash(splits: dict[str, list[str]]) -> str:
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
 
+def _content_payload(questions: list[Question]) -> list[dict[str, object]]:
+    return [question.to_dict() for question in sorted(questions, key=lambda question: question.id)]
+
+
+def _content_hash(questions: list[Question]) -> str:
+    serialized = json.dumps(_content_payload(questions), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
 def freeze_split(questions: list[Question], path: Path) -> str:
     validate_dataset(questions)
     splits = _split_payload(questions)
     fingerprint = _split_hash(splits)
-    payload = {"splits": splits, "sha256": fingerprint}
+    payload = {
+        "splits": splits,
+        "sha256": fingerprint,
+        "content_sha256": _content_hash(questions),
+    }
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
@@ -181,6 +194,7 @@ def verify_split(questions: list[Question], path: Path) -> None:
         payload = json.loads(path.read_text(encoding="utf-8"))
         splits = payload["splits"]
         recorded_hash = payload["sha256"]
+        recorded_content_hash = payload.get("content_sha256")
     except (OSError, json.JSONDecodeError, KeyError, TypeError) as error:
         raise DatasetError(f"invalid frozen split file: {path}") from error
 
@@ -191,3 +205,7 @@ def verify_split(questions: list[Question], path: Path) -> None:
         raise DatasetError("frozen split hash does not match its IDs")
     if splits != _split_payload(questions):
         raise DatasetError("question IDs or split assignments differ from frozen split")
+    if not isinstance(recorded_content_hash, str):
+        raise DatasetError("frozen split is missing its content hash")
+    if recorded_content_hash != _content_hash(questions):
+        raise DatasetError("question content differs from frozen split content hash")

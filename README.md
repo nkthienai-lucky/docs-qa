@@ -7,7 +7,7 @@ A local, handwritten document-question-answering project with page-aware citatio
 - Stage 3 implementation, evaluation, security sweep, and UI are complete for the current local deployment scope.
 - Runtime/API/UI default retrieval is **V2a (dense candidates + cross-encoder reranking)**, predeclared from dev tuning with the primary judge before held-out execution. Explicit `config="v1"`, `v2b`, or `v2b_norerank` remains supported for comparison and compatibility.
 - The final evaluation report is [eval/protocol-v2/report-final-rerun-gpu-api/](eval/protocol-v2/report-final-rerun-gpu-api/). It is a full rerun after an interrupted held-out attempt, not a pristine first-pass held-out run; this limitation is recorded in the report and ledger.
-- Stage 3 verification: full GPU rerun 80/80 results, API judge 72/72 in-scope samples, `166 passed`, Ruff clean, and `git diff --check` clean.
+- Stage 3 verification: full GPU rerun 80/80 results and API judge 72/72 in-scope samples were recorded for the historical baseline. Rerun `uv run pytest -q` for a fresh pass count.
 - Runtime deployment now targets the VPS with Docker Compose: see [VPS operations](docs/deployment-vps.md). The CPU image is built and the private database is healthy; API startup awaits runtime provider configuration. The Gradio UI is a separate private loopback service using the same image. No public production deployment is claimed.
 
 ## Architecture
@@ -41,11 +41,11 @@ The API can be started with `uv run python -c 'from docsqa.api import serve; ser
 
 ## Evaluation protocol
 
-- `eval/questions.jsonl` is the authored 44-question set; 20 questions are held out and 8 are out-of-scope. `eval/split.json` freezes the split IDs and SHA-256 before retrieval/scoring.
+- The active protocol is [`eval/protocol-v2/`](eval/protocol-v2/README.md): 44 questions, 20 held out, 8 out-of-scope; `q02` was removed and replaced by `q45`. `eval/protocol-v2/split.json` freezes the split IDs and SHA-256; `content_sha256` also covers question content and gold evidence. Historical `eval/questions.jsonl`/`eval/split.json` remain in Git but are not the active protocol.
 - Run `uv run pytest tests/eval -q` to validate eval code. The evaluation runner is programmatic; see `src/docsqa/eval/runner.py` and `src/docsqa/eval/report.py`.
 - Tuning uses dev only, at most three rounds; configurations must share final `top_k` and prompt hash. Held-out must only be run once at the end and requires all four protocol configurations.
 - The local judge uses Ollama. The API judge is optional and eval-only. Do not send corpus excerpts to a third-party gateway until the corpus license and gateway retention/privacy terms are explicitly confirmed. Credentials must remain in local environment settings, never logs or result metadata.
-- Report only measured values. The reference markers are faithfulness > 0.8 and context recall > 0.7; they are not claims that this project has achieved them.
+- Report only measured values. The reference markers are faithfulness > 0.8 and context recall > 0.7; they are not claims that this project has achieved them. Raw context-bearing checkpoints and per-question CSVs are local-only and are not committed.
 
 ## Citation and safety contract
 
@@ -69,7 +69,8 @@ Current limitations include a single baseline document, a single locally authore
 The selected deployment target is the **VPS**, using `compose.vps.yaml`; see
 [setup, rollout status, private access and recovery](docs/deployment-vps.md).
 Runtime infrastructure is **not deployment authorization**. The Render template
-is retained as an alternative; no public deployment or real-provider smoke is certified. V2a still
+is retained only as a non-runnable legacy skeleton with operator-supplied approval;
+it has no authenticated ingress and is not a supported public deployment. V2a still
 means dense retrieval plus reranking (external reranking in cloud); all four
 retrieval modes and top-1 generation context remain available. UI remains private: `DOCSQA_API_BASE` points the containerized Gradio client to
 `http://api:8000`, while the UI itself publishes only loopback port `7860`.
@@ -81,7 +82,7 @@ The container wildcard bind is not permission for public host exposure.
 Never expose either host port publicly without authenticated ingress, TLS,
 rate limits, size/concurrency controls, quota/budget limits and an explicit security review.
 Both runtime services use
-`${DOCSQA_IMAGE:-docsqa-vps:ui}`; set `DOCSQA_IMAGE` to override the image.
+`${DOCSQA_IMAGE:?...}`; `DOCSQA_IMAGE` is required in private `.env.vps`.
 Set `DOCSQA_UI_USERNAME` and `DOCSQA_UI_ADMIN_TOKEN` only in the private
 Compose environment; the launcher reads them server-side. These protect the UI
 login, not general API access; the API host publication remains loopback-only.
@@ -95,8 +96,9 @@ Local `HOST` must be loopback; `PORT` defaults to 8000. Each local provider sele
 is independent. Cloud requires three explicit API selectors, HTTPS endpoints,
 complete separate credentials/models and an existing absolute upload directory.
 It requires assigned `PORT` and explicit `RUNTIME_DEPLOYMENT_APPROVED=true` at the
-entrypoint. The Render template deliberately sets this to false and relies on
-Render's assigned `PORT`, not a hard-coded port.
+entrypoint. The Render template requires the operator to supply this value and
+relies on Render's assigned `PORT`, not a hard-coded port; it is not a supported
+public deployment skeleton without authenticated ingress.
 
 See `.env.example` for the complete independent provider variables:
 - `RUNTIME_CHAT_BASE_URL`, `RUNTIME_CHAT_TOKEN`, `RUNTIME_CHAT_MODEL`
@@ -127,8 +129,11 @@ compatible index. Never enable this endpoint on a public deployment.
 Runtime never uses `API_JUDGE_*`; those remain eval-only. Empty
 `RUNTIME_EMBEDDING_QUERY_INSTRUCTION` disables the instruction wrapper; default is
 `Given a web search query, retrieve relevant passages`. Document canonicalization
-is unchanged. Provider requests use bounded 8 MiB JSON responses, no redirects,
-no retries/fallback, and a finite socket timeout (not a hard total deadline).
+is unchanged. Cloud API provider requests use bounded 8 MiB JSON responses, no
+redirects, no retries/fallback, and a finite socket timeout (not a hard total
+deadline). Local Ollama adapters call `/api/embed` and `/api/generate` directly
+with a finite timeout; they do not use the cloud provider transport's redirect
+or response-size controls. Keep `OLLAMA_HOST` on a trusted local endpoint.
 Root hosts gain `/v1`; custom prefixes are preserved; recognized terminal
 `chat/completions`, `embeddings`, and `rerank` suffixes are replaced as needed.
 Reranking supports one Cohere-style `/v1/rerank` **full-list** contract:

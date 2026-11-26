@@ -1,5 +1,7 @@
 # V1 examples
 
+Historical example output from an earlier V1 run. It is illustrative, not a currently reproducible benchmark result. The quoted excerpts do not contain every sentence in each answer, and the citation labels follow the old pipeline behavior that discarded original `[N]` marker numbers; current runs render original marker numbers.
+
 End-to-end run of the V1 pipeline (vector top-5 retrieval, `qwen3-embedding:0.6b` for retrieval, `qwen3.5:9b` for generation) against the approved baseline `English-Vocabulary-in-Use-Pre-Intermediate.pdf` (265 pages, 512-token chunks, overlap 64).
 
 - doc_id: `3a357be041df101c`

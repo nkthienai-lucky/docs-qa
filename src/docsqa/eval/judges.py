@@ -229,14 +229,21 @@ def _cache_path(samples: list[Sample], cfg: JudgeConfig, settings: Settings) -> 
     embedder_identity = hashlib.sha256(
         f"{settings.ollama_host}\0{settings.embed_model}".encode()
     ).hexdigest()
+    endpoint = (
+        settings.api_judge_base_url.get_secret_value()
+        if cfg.kind == "api" and settings.api_judge_base_url
+        else settings.ollama_host
+    )
+    endpoint_digest = hashlib.sha256(endpoint.encode()).hexdigest()
     payload = {
-        "cache_schema": 3,
+        "cache_schema": 4,
         "judge": {
             "name": cfg.name,
             "kind": cfg.kind,
             "model": cfg.model,
             "temperature": cfg.temperature,
         },
+        "endpoint_digest": endpoint_digest,
         "embedder_identity": embedder_identity,
         "samples": [
             {
@@ -305,14 +312,21 @@ def score_samples(
 
 
 def agreement_with_labels(
-    scores: list[SampleScores], labels: list[HumanLabel]
+    scores: list[SampleScores],
+    labels: list[HumanLabel],
+    score_ids: list[str] | None = None,
 ) -> float:
     by_id = {label.sample_id: label.faithful for label in labels}
     if not by_id:
         raise ValueError("human labels must not be empty")
     if len(scores) != len(by_id):
         raise ValueError("scores and human labels must have equal lengths")
-    pairs = list(zip(scores, by_id.values()))
+    if score_ids is None:
+        pairs = list(zip(scores, by_id.values()))
+    else:
+        if len(score_ids) != len(scores) or set(score_ids) != set(by_id):
+            raise ValueError("score IDs must match human label sample IDs")
+        pairs = [(score, by_id[sample_id]) for score, sample_id in zip(scores, score_ids)]
     if any(
         score.faithfulness is None or not math.isfinite(score.faithfulness)
         for score, _ in pairs

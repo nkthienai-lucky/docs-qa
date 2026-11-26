@@ -66,7 +66,6 @@ def chunk_blocks(
         # The public token counter may be a model tokenizer. The built-in
         # window uses whitespace tokens, and validates the resulting text with
         # the supplied counter before accepting it.
-        size - overlap
         start = 0
         while start < len(token_pages):
             end = min(len(token_pages), start + size)
@@ -76,6 +75,9 @@ def chunk_blocks(
                 end -= 1
                 window = token_pages[start:end]
                 text = " ".join(token for token, _ in window)
+            if count_tokens(text) > size:
+                start += 1
+                continue
             ordinal = len(chunks)
             chunks.append(
                 Chunk(

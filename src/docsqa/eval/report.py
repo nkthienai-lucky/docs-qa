@@ -168,9 +168,21 @@ def build_report(
     labels: list[HumanLabel] | None = None,
     repeated_scores: dict[str, list[list[SampleScores]]] | None = None,
     metadata: dict[str, Any] | None = None,
+    default_config: str | None = None,
+    default_config_evidence: str | None = None,
+    score_identities: dict[str, list[str]] | None = None,
 ) -> Report:
     all_results = dev_results + held_out_results
     scores = scores or {}
+    if score_identities:
+        in_scope = [result for result in all_results if result.question.category != "out_of_scope"]
+        expected = [
+            f"{result.question.id}|{result.answer}|{result.contexts[0] if result.contexts else ''}|{result.question.ground_truth}"
+            for result in in_scope
+        ]
+        for judge, identities in score_identities.items():
+            if judge not in scores or identities != expected:
+                raise ValueError(f"judge {judge!r} score identity mismatch")
     normalized_scores = _score_rows(all_results, scores) if scores else {}
     config_names = configs or {result.config: result.config for result in all_results}
     fields = ("faithfulness", "answer_relevancy", "context_precision", "context_recall")
@@ -200,7 +212,8 @@ def build_report(
             field: sum(
                 getattr(score, field) is None
                 or not math.isfinite(getattr(score, field))
-                for score in judge_scores
+                for result, score in zip(all_results, judge_scores)
+                if result.question.category != "out_of_scope"
             )
             for field in fields
         }
@@ -428,7 +441,7 @@ def build_report(
         "v1", next(iter(thresholds_by_config.values()), {})
     )
 
-    default_config = "v1"
+    derived_default = "v1"
     primary_comparisons = comparisons_by_split.get("dev", {})
     for candidate in ("v2b", "v2a"):
         candidate_comparisons = [
@@ -444,8 +457,9 @@ def build_report(
             for metric in comparison.values()
         ]
         if primary_verdicts and all(verdict == "better" for verdict in primary_verdicts):
-            default_config = candidate
+            derived_default = candidate
             break
+    default_config = default_config or derived_default
 
     per_question = []
     for index, result in enumerate(all_results):
@@ -483,7 +497,9 @@ def build_report(
             variance(run_means) if len(run_means) > 1 else None
         )
 
-    report_metadata = metadata or {}
+    report_metadata = dict(metadata or {})
+    if default_config_evidence:
+        report_metadata["default_config_evidence"] = default_config_evidence
     status = report_metadata.get("status")
     if status == "retrieval_only":
         label = "dev, retrieval-only; incomplete"
@@ -513,7 +529,32 @@ def build_report(
         default_config=default_config,
         label=label,
         per_question=per_question,
-        metadata=build_metadata(metadata or {}),
+        metadata=build_metadata(report_metadata),
+    )
+
+
+def build_validated_report(
+    dev_results: list[SampleResult],
+    held_out_results: list[SampleResult],
+    primary_judge: str,
+    *,
+    scores: dict[str, list[SampleScores]] | None = None,
+    score_identities: dict[str, list[str]] | None = None,
+    metadata: dict[str, Any] | None = None,
+    configs: dict[str, str] | None = None,
+) -> Report:
+    """Build a report after applying the recorded run identities and decision."""
+    recorded = metadata or {}
+    return build_report(
+        dev_results,
+        held_out_results,
+        primary_judge,
+        scores=scores,
+        score_identities=score_identities,
+        metadata=recorded,
+        configs=configs,
+        default_config=recorded.get("default_config"),
+        default_config_evidence=recorded.get("default_config_evidence"),
     )
 
 

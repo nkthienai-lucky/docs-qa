@@ -57,17 +57,27 @@ class ParsedAnswer:
     text: str
     cited: list[int]
     abstained: bool
+    invalid_cited: list[int]
 
 
 def parse_answer(raw: str, n_contexts: int) -> ParsedAnswer:
-    """Extract [N] citations, keeping order, dropping indices outside 1..n_contexts."""
+    """Extract [N] markers in order; track out-of-range indices for abstention."""
     text = raw.strip()
     cited: list[int] = []
+    invalid_cited: list[int] = []
     for match in _CITATION.findall(text):
         index = int(match)
-        if 1 <= index <= n_contexts and index not in cited:
-            cited.append(index)
-    return ParsedAnswer(text=text, cited=cited, abstained=text == ABSTAIN)
+        if 1 <= index <= n_contexts:
+            if index not in cited:
+                cited.append(index)
+        elif index not in invalid_cited:
+            invalid_cited.append(index)
+    return ParsedAnswer(
+        text=text,
+        cited=cited,
+        abstained=text == ABSTAIN,
+        invalid_cited=invalid_cited,
+    )
 
 
 def strip_citation_markers(text: str) -> str:

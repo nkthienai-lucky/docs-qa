@@ -310,6 +310,7 @@ def test_citation_selection_reveals_one_source_detail() -> None:
             section="Borrow and lend",
             chunk_id="book:1",
             excerpt="Borrow means take temporarily.",
+            context_index=1,
         ),
         Citation(
             source="book.pdf",
@@ -318,6 +319,7 @@ def test_citation_selection_reveals_one_source_detail() -> None:
             section="Present perfect",
             chunk_id="book:2",
             excerpt="The present perfect connects past and present.",
+            context_index=2,
         ),
     ]
 

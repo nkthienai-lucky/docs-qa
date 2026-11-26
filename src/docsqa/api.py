@@ -21,7 +21,7 @@ from .corpus import doc_id_from_bytes
 from .embedding import EmbeddingError
 from .generation import GeneratorError
 from .ingest import IngestError, IngestResult, ingest_pdf
-from .pipeline import AnswerResponse, Pipeline
+from .pipeline import AnswerResponse, Pipeline, PromptBudgetError
 from .settings import Settings
 from .store import EmbedderMeta, VectorStore
 from .uploads import (
@@ -298,8 +298,8 @@ def create_app(
         ]
 
     @app.post("/documents", status_code=201, response_model=DocumentOut)
-    @single_ingestion
     @concurrent_reader
+    @single_ingestion
     def upload(file: Annotated[UploadFile, File()]) -> DocumentOut:
         data = file.file.read(MAX_UPLOAD_BYTES + 1)
         try:
@@ -331,7 +331,20 @@ def create_app(
             except UploadRejected as error:
                 raise HTTPException(error.status_code, str(error)) from error
             except IngestError as error:
-                raise HTTPException(422, str(error)) from error
+                detail = str(error).lower()
+                if "timeout" in detail:
+                    safe_detail = "PDF parsing timed out"
+                elif "page limit" in detail:
+                    safe_detail = "PDF exceeds page limit"
+                elif "usable text" in detail:
+                    safe_detail = "PDF contains no usable text"
+                elif "encrypted" in detail:
+                    safe_detail = "encrypted PDFs are not supported"
+                elif "must be" in detail or "not a pdf" in detail:
+                    safe_detail = "input must be a PDF"
+                else:
+                    safe_detail = "PDF parsing failed"
+                raise HTTPException(422, safe_detail) from None
             ingest_succeeded = True
         finally:
             if not ingest_succeeded:
@@ -354,11 +367,30 @@ def create_app(
             raise HTTPException(
                 400, f"unknown retrieval configuration: {request.config}"
             )
-        return active_pipeline.ask(
-            request.question, config=request.config, doc_ids=request.doc_ids
-        )
+        try:
+            return active_pipeline.ask(
+                request.question, config=request.config, doc_ids=request.doc_ids
+            )
+        except PromptBudgetError:
+            raise HTTPException(
+                400, "question and contexts exceed the prompt budget"
+            ) from None
 
     return app
+
+
+def resolve_prompt_token_budget(settings) -> int:
+    """Return a fail-closed prompt budget for the configured model window."""
+    budget = (
+        settings.num_ctx
+        - settings.generator_num_predict
+        - settings.generation_k * 600
+    )
+    if budget < 256:
+        raise ValueError(
+            "prompt budget requires num_ctx to exceed generation reserve and contexts"
+        )
+    return budget
 
 
 def build_runtime_state(settings):
@@ -402,6 +434,7 @@ def build_runtime_state(settings):
             components.generator,
             final_k=5,
             generation_k=settings.generation_k,
+            prompt_token_budget=resolve_prompt_token_budget(settings),
         )
         return pipeline, store
     except Exception:

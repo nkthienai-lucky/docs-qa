@@ -62,7 +62,10 @@ def _citation_label(index: int, citation: Citation) -> str:
 
 
 def _citation_labels(citations: list[Citation]) -> list[str]:
-    return [_citation_label(index, citation) for index, citation in enumerate(citations, 1)]
+    return [
+        _citation_label(getattr(citation, "context_index", index), citation)
+        for index, citation in enumerate(citations, 1)
+    ]
 
 
 def _selected_citation_detail(
@@ -72,7 +75,14 @@ def _selected_citation_detail(
         return "Select a source to inspect its excerpt."
 
     if isinstance(selected, int):
-        index = selected - 1
+        matching = [
+            index
+            for index, citation in enumerate(citations)
+            if getattr(citation, "context_index", index + 1) == selected
+        ]
+        if not matching:
+            return "Select a source to inspect its excerpt."
+        index = matching[0]
     else:
         labels = _citation_labels(citations)
         try:
@@ -350,7 +360,11 @@ def build_ui(api_base: str, client: object | None = None) -> gr.Blocks:
     }
     """
 
-    with gr.Blocks(title="Docs QA", css=css) as app:
+    # Gradio 5.50 deprecates both Blocks(css=...) and Blocks(head=...), while
+    # Blocks.launch() in this pinned version accepts neither. Set the instance
+    # head directly after construction so no deprecated argument path runs.
+    with gr.Blocks(title="Docs QA") as app:
+        app.head = f"<style>{css}</style>"
         gr.Markdown("# Docs QA")
         gr.Markdown(
             "Upload a PDF, ask a question, and inspect the exact source used for the answer."

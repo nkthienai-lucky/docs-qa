@@ -1,7 +1,9 @@
 # VPS deployment
 
 The selected target is Docker Compose on the VPS, not Render. The checked-in
-Render template is an optional legacy alternative, not the active deployment.
+Render template is a non-runnable legacy skeleton, not a supported deployment:
+`RUNTIME_DEPLOYMENT_APPROVED` must be supplied by the operator and it does not
+add authentication. Do not use it to publish the API.
 
 ## Current rollout (2026-11-23)
 
@@ -12,8 +14,9 @@ https://7860-agq6otltm62zc637i56zq7yvem.instabox.tech
 Only UI port 7860 is published; API port 8001 and PostgreSQL are not.
 Instabox terminates HTTPS and routes to the loopback-published UI. Gradio
 login remains mandatory. Public checks confirmed HTTP 200 for the login page,
-HTTP 401 for unauthenticated `/config`, and successful authenticated access
-without admin secrets in browser configuration. This is an operator-only
+HTTP 401 for the **Gradio UI's** unauthenticated `/config` (not the API's
+internal `/config`), and successful authenticated access without admin secrets
+in browser configuration. This is an operator-only
 published service, not an anonymous or multi-tenant product. The URL works
 while the sandbox runs; it is not an uptime guarantee. Chatbot publishing
 on port 8080 was left unchanged.
@@ -76,9 +79,9 @@ Observed post-smoke memory was approximately API 417 MiB, UI 109 MiB, DB 51 MiB;
 these are idle snapshots, not peak parser memory.
 Pre-change backup: `/data/docsqa/backups/docsqa-before-production-hardening.dump`.
 
-- The checked-in API and UI services default to `docsqa-vps:ui`, the existing
-  VPS UI tag; override both with `DOCSQA_IMAGE` in private `.env.vps`. This
-  configuration change does not certify a new rollout. The API publishes only
+- Both API and UI require `DOCSQA_IMAGE` in private `.env.vps`; there is no
+  default image tag. Set it to the validated immutable tag used for the rollout.
+  This configuration change does not certify a new rollout. The API publishes only
   `127.0.0.1:8001`; the separate Gradio UI publishes only `127.0.0.1:7860`.
   Both host bindings remain loopback-only; Instabox publishes only the UI.
 - `docsqa-db-1` is healthy on the internal Compose network with no published
@@ -248,15 +251,19 @@ to `127.0.0.1`; use an IP address or hostname, not a URL or host:port.
 ## Build, updates and rollback
 
 ```sh
-docker build --progress plain -t docsqa-vps:ui .
+docker build --progress plain -t docsqa-vps:pending .
+# After validation, promote the immutable tag and set DOCSQA_IMAGE to it in
+# private .env.vps; both Compose services require this explicit selection.
 ```
 
 The multi-stage image exports frozen application dependencies and substitutes
 only Torch's matching CPU distribution; CUDA/NVIDIA/Triton packages are excluded.
 Local GPU development continues to use the original `uv.lock`. Verify Torch,
-Docling and API imports after every image build. Retain a previous image tag
-before an update and recreate only the API to roll back. Do not roll back onto
-an incompatible embedding identity or reset tables to fix startup.
+Docling and API imports after every image build. Retain a previous immutable
+image tag before an update. Roll API and UI back to the **same** tag and recreate
+both services together, then recheck `/health`, `/ready`, UI login and one API
+call. Do not roll back onto an incompatible embedding identity or reset tables
+to fix startup.
 
 The VPS root filesystem is small. Monitor `df -h / /data` and `docker system df`
 before builds; Docker layers remain on root. Do not globally prune images/cache
@@ -275,12 +282,14 @@ contracts, not guarantees made by this repository.
 
 
 The Gradio UI is a separate `ui` service using the same configurable image
-(`${DOCSQA_IMAGE:-docsqa-vps:ui}`) as the API. It reaches the API over the private
+(`${DOCSQA_IMAGE:?...}`) as the API. It reaches the API over the private
 Compose network at
 `http://api:8000`; only the host loopback port `7860` is published. Set both
-`DOCSQA_UI_USERNAME` and `DOCSQA_UI_ADMIN_TOKEN` in private `.env.vps`.
-The launcher reads them server-side and passes them to Gradio; they are not
-browser fields and are never stored in tracked files. Both variables are
+`DOCSQA_UI_USERNAME` and `DOCSQA_UI_ADMIN_TOKEN` in private `.env.vps`, plus
+`DOCSQA_ADMIN_TOKEN` when runtime configuration editing is enabled. The UI
+needs that token only for server-to-server `POST /config`. The launcher reads
+the login values server-side and passes them to Gradio; they are not
+browser fields and are never stored in tracked files. The login variables are
 required together.
 
 The login protects the UI only, not general API routes. Runtime configuration
