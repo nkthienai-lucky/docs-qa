@@ -267,3 +267,80 @@ def test_second_upload_is_rejected_while_first_ingest_is_blocked(tmp_path, monke
         finally:
             release.set()
         assert later.result(timeout=INGEST_WAIT_S).status_code == 201
+
+
+def test_writer_timeout_raises_and_unblocks_readers():
+    gate = api.RuntimeGate()
+    with gate.reader():
+        with pytest.raises(api.RuntimeBusy):
+            with gate.writer(timeout=0.05):
+                pass
+        # The abandoned writer must not leave readers queued behind it.
+        with gate.reader():
+            pass
+
+
+def test_config_returns_503_when_gate_busy_and_probes_never_block(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(api, "CONFIG_GATE_TIMEOUT_S", 0.1)
+    client, built = runtime_client(tmp_path, monkeypatch)
+    entered, release = threading.Event(), threading.Event()
+    monkeypatch.setattr(api, "ingest_pdf", blocked_ingest(entered, release))
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        try:
+            upload = pool.submit(
+                lambda: client.post(
+                    "/documents", files={"file": ("doc.pdf", PDF_BYTES)}
+                )
+            )
+            assert entered.wait(INGEST_WAIT_S)
+            config = pool.submit(
+                client.post,
+                "/config",
+                json={"runtime_chat_model": "new-model"},
+                headers=ADMIN_HEADERS,
+            )
+            # While the writer is queued, health and ready must answer promptly.
+            health = pool.submit(client.get, "/health")
+            ready = pool.submit(client.get, "/ready")
+            assert health.result(timeout=PROMPT_BOUND_S).status_code == 200
+            ready.result(timeout=PROMPT_BOUND_S)
+            assert config.result(timeout=INGEST_WAIT_S).status_code == 503
+            assert len(built) == 1
+        finally:
+            release.set()
+        assert upload.result(timeout=INGEST_WAIT_S).status_code == 201
+
+
+def test_ready_reports_503_immediately_while_config_is_queued(tmp_path, monkeypatch):
+    monkeypatch.setattr(api, "CONFIG_GATE_TIMEOUT_S", 5)
+    client, _ = runtime_client(tmp_path, monkeypatch)
+    entered, release = threading.Event(), threading.Event()
+    monkeypatch.setattr(api, "ingest_pdf", blocked_ingest(entered, release))
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        try:
+            pool.submit(
+                lambda: client.post(
+                    "/documents", files={"file": ("doc.pdf", PDF_BYTES)}
+                )
+            )
+            assert entered.wait(INGEST_WAIT_S)
+            pool.submit(
+                client.post,
+                "/config",
+                json={"runtime_chat_model": "new-model"},
+                headers=ADMIN_HEADERS,
+            )
+            deadline = time.monotonic() + INGEST_WAIT_S
+            while client.app is not None and time.monotonic() < deadline:
+                response = pool.submit(client.get, "/ready").result(
+                    timeout=PROMPT_BOUND_S
+                )
+                if response.json()["config"] == "reconfiguring":
+                    break
+                time.sleep(0.02)
+            assert response.status_code == 503
+            assert response.json()["config"] == "reconfiguring"
+        finally:
+            release.set()

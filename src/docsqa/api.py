@@ -5,6 +5,7 @@ import ipaddress
 import os
 import re
 import threading
+import time
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict, is_dataclass
 from functools import wraps
@@ -42,6 +43,8 @@ MAX_DOC_IDS = 100
 CHUNK_SIZE = 512
 CHUNK_OVERLAP = 64
 PARSE_TIMEOUT_S = 900
+# Bounded wait for /config to obtain exclusive access behind in-flight requests.
+CONFIG_GATE_TIMEOUT_S = 30.0
 _CONFIGURABLE_KEYS = {
     "runtime_generation_provider",
     "runtime_embedding_provider",
@@ -85,6 +88,10 @@ class DocumentOut(BaseModel):
     timing_ms: dict[str, float] = Field(default_factory=dict)
 
 
+class RuntimeBusy(Exception):
+    """Exclusive runtime access was not obtained in time."""
+
+
 class RuntimeGate:
     """Allow concurrent readers but give ``/config`` exclusive access.
 
@@ -100,10 +107,12 @@ class RuntimeGate:
         self._writers_waiting = 0
 
     @contextmanager
-    def reader(self):
+    def reader(self, blocking: bool = True):
         with self._condition:
             # Queue writers ahead of new readers to avoid writer starvation.
             while self._writer or self._writers_waiting:
+                if not blocking:
+                    raise RuntimeBusy("runtime reconfiguring")
                 self._condition.wait()
             self._readers += 1
         try:
@@ -115,13 +124,18 @@ class RuntimeGate:
                     self._condition.notify_all()
 
     @contextmanager
-    def writer(self):
+    def writer(self, timeout: float | None = None):
+        """Acquire exclusive access; raise ``RuntimeBusy`` after ``timeout`` s."""
+        deadline = None if timeout is None else time.monotonic() + timeout
         with self._condition:
             self._writers_waiting += 1
             self._condition.notify_all()
             try:
                 while self._writer or self._readers:
-                    self._condition.wait()
+                    remaining = None if deadline is None else deadline - time.monotonic()
+                    if remaining is not None and remaining <= 0:
+                        raise RuntimeBusy("runtime busy")
+                    self._condition.wait(remaining)
                 self._writer = True
             finally:
                 self._writers_waiting -= 1
@@ -217,8 +231,23 @@ def create_app(
         return {"status": "ok"}
 
     @app.get("/ready")
-    @concurrent_reader
     def ready():
+        # Never queue behind a pending /config: report not-ready immediately.
+        try:
+            with runtime_gate.reader(blocking=False):
+                return _ready_response()
+        except RuntimeBusy:
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "config": "reconfiguring",
+                    "index": "unverified",
+                    "database": "unavailable",
+                    "providers": "unverified",
+                },
+            )
+
+    def _ready_response():
         with app.state.runtime_lock:
             index_validated = bool(getattr(app.state, "runtime_index_validated", False))
             initialized = (
@@ -281,8 +310,10 @@ def create_app(
         try:
             # Exclude active readers for the whole rebuild, swap and old-store
             # close so no in-flight request observes a half-reconfigured runtime.
-            with runtime_gate.writer():
+            with runtime_gate.writer(timeout=CONFIG_GATE_TIMEOUT_S):
                 configurator(clean)
+        except RuntimeBusy:
+            raise HTTPException(503, "runtime busy, retry later") from None
         except Exception:  # noqa: BLE001 — provider diagnostics may contain secrets
             raise HTTPException(400, "runtime configuration rejected") from None
         return {"status": "configuration updated"}
