@@ -8,6 +8,8 @@ The runtime/API/UI default is V2a (dense candidates plus cross-encoder reranking
 
 This is a post-interruption rerun of the held-out execution, not a pristine first-pass held-out benchmark; the limitation is retained in the evaluation ledger.
 
+**Staleness note:** The recorded numbers predate later pipeline changes (the citation-instruction prompt, out-of-range citation => abstain, the 10x-top-score abstention-retry rule from commit a5c18cd, and the prompt budget) and were not re-run; treat them as a historical baseline, not a measurement of the current pipeline.
+
 ## Metrics by split and configuration
 
 ```json

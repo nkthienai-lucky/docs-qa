@@ -66,3 +66,34 @@ def test_long_valid_question_returns_client_error_not_server_error(tmp_path) -> 
     assert 400 <= response.status_code < 500
     assert "30" not in response.text
     assert "exceed" in response.text.lower()
+
+
+def _big_hits() -> list[Hit]:
+    return [Hit(_chunk(i, " ".join(f"w{i}x{j}" for j in range(512))), 0.9 - i / 100) for i in range(5)]
+
+
+def test_five_512_word_chunks_fit_budget_for_large_context_window() -> None:
+    # Regression for the doubled reserve (generation_k*600 plus counted context
+    # words): a 32768-token window must accept five full chunks.
+    settings = Settings(_env_file=None, num_ctx=32768)
+    assert resolve_prompt_token_budget(settings) == 29512
+    p = Pipeline(
+        {"v1": Retriever()},
+        Generator(),
+        final_k=5,
+        prompt_token_budget=resolve_prompt_token_budget(settings),
+    )
+    response = p.ask("short question", config="v1", hits=_big_hits())
+    assert response.abstained is False
+
+
+def test_default_settings_budget_rejects_five_full_chunks_known_limitation() -> None:
+    # Characterises the documented limitation: the default NUM_CTX (4096) leaves
+    # a budget below five 512-word chunks, so full-size asks are rejected.
+    from docsqa.pipeline import PromptBudgetError
+
+    settings = Settings(_env_file=None)
+    budget = resolve_prompt_token_budget(settings)
+    p = Pipeline({"v1": Retriever()}, Generator(), final_k=5, prompt_token_budget=budget)
+    with pytest.raises(PromptBudgetError):
+        p.ask("short question", config="v1", hits=_big_hits())

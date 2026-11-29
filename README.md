@@ -6,7 +6,7 @@ A local, handwritten document-question-answering project with page-aware citatio
 
 - Stage 3 implementation, evaluation, security sweep, and UI are complete for the current local deployment scope.
 - Runtime/API/UI default retrieval is **V2a (dense candidates + cross-encoder reranking)**. Note: on the dev split the primary judge showed no detectable difference between V2a and V1 (see [eval/protocol-v2/README.md](eval/protocol-v2/README.md)), so V2a is a documented choice rather than a result the dev data selected on its own. Explicit `config="v1"`, `v2b`, or `v2b_norerank` remains supported for comparison and compatibility.
-- The final evaluation report is [eval/protocol-v2/report-final-rerun-gpu-api/](eval/protocol-v2/report-final-rerun-gpu-api/). It is a full rerun after an interrupted held-out attempt, not a pristine first-pass held-out run; this limitation is recorded in the report and ledger.
+- The latest recorded evaluation report is [eval/protocol-v2/report-final-rerun-gpu-api/](eval/protocol-v2/report-final-rerun-gpu-api/). It is a full rerun after an interrupted held-out attempt, not a pristine first-pass held-out run; this limitation is recorded in the report and ledger. The recorded numbers predate later pipeline changes (the citation-instruction prompt, out-of-range citation => abstain, the 10x-top-score abstention-retry rule from commit a5c18cd, and the prompt budget) and were not re-run; treat them as a historical baseline, not a measurement of the current pipeline.
 - Stage 3 verification: full GPU rerun 80/80 results and API judge 72/72 in-scope samples were recorded for the historical baseline. Rerun `uv run pytest -q` for a fresh pass count.
 - Runtime deployment now targets the VPS with Docker Compose: see [VPS operations](docs/deployment-vps.md). The CPU image is built and the private database is healthy; The Gradio UI is a separate service using the same image; per [VPS operations](docs/deployment-vps.md) it is published over HTTPS behind a Gradio login while the API stays loopback-only. Auth, rate limits and quotas for general public use are still open work.
 
@@ -56,6 +56,15 @@ Answers must be grounded in retrieved context and cite `[N]` markers that resolv
 The baseline is the local English Vocabulary in Use Pre-Intermediate PDF (fingerprint prefix `3a357be041df101c`), with 203 chunks at 512 tokens. The PDF is user-provided and intentionally not included in Git. See [docs/corpus.md](docs/corpus.md) for extraction details, known parsing limitations, and the outstanding license/data-egress confirmation. The approved Vietnamese Math PDF currently fails the native-text quality gate and is not the evaluation baseline.
 
 Current limitations include a single baseline document, a single locally authored evaluation set, no independent annotation round, and judge/model bias. Do not present these results as general Vietnamese RAG performance. No made-up scores or deployment claims belong in the results section.
+
+## Known limitations
+
+- Prompt budget: `resolve_prompt_token_budget` (api.py) subtracts `generation_k * 600` and `generator_num_predict` from `NUM_CTX`, and the pipeline then also counts the actual context words, so the reserve is applied twice. With the default `NUM_CTX=4096` the budget is 840, so five full 512-word chunks are rejected (`PromptBudgetError`); use `NUM_CTX=32768` (budget 29512) for full-size contexts. Small values reject normal asks.
+- Accents are stripped before dense embedding; this is untested on Vietnamese.
+- The baseline evaluation corpus is an English book, not Vietnamese text.
+- Gradio login holders also hold admin rights, because the UI container carries `DOCSQA_ADMIN_TOKEN`.
+- `pytest`, `ragas` and `langchain-community` are installed as runtime dependencies in the image.
+- The evaluation numbers predate later pipeline changes and were not re-run (see Status).
 
 ## Security notes
 
