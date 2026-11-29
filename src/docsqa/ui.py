@@ -144,9 +144,21 @@ def _with_filenames(client: object, citations: list[Citation]) -> list[Citation]
         }
     except (ValueError, RuntimeError, OSError, AttributeError, http.client.HTTPException, urllib_error.URLError):
         return citations
-    return [
-        replace(citation, source=names.get(citation.source) or citation.source)
+    labelled = [
+        (citation, names.get(citation.source) or citation.source)
         for citation in citations
+    ]
+    docs_per_label: dict[str, set[str]] = {}
+    for citation, label in labelled:
+        docs_per_label.setdefault(label, set()).add(citation.source)
+    return [
+        replace(
+            citation,
+            source=f"{label} [{citation.source[:6]}]"
+            if len(docs_per_label[label]) > 1
+            else label,
+        )
+        for citation, label in labelled
     ]
 
 
@@ -213,6 +225,25 @@ class _Transport(Protocol):
     def post(self, url: str, **kwargs: Any) -> _Response: ...
 
 
+class ApiHttpError(RuntimeError):
+    """HTTP error from the API; ``detail`` is a bounded plain-text API message."""
+
+    def __init__(self, status: int, detail: str = "") -> None:
+        super().__init__(f"HTTP {status}")
+        self.status = status
+        self.detail = detail
+
+
+def _error_detail(raw: bytes) -> str:
+    try:
+        detail = json.loads(raw.decode("utf-8")).get("detail")
+    except (ValueError, AttributeError, UnicodeDecodeError):
+        return ""
+    if not isinstance(detail, str):
+        return ""
+    return "".join(c for c in detail if c.isprintable())[:200]
+
+
 class _UrllibResponse:
     def __init__(self, response: Any) -> None:
         self._response = response
@@ -220,7 +251,11 @@ class _UrllibResponse:
     def raise_for_status(self) -> None:
         status = getattr(self._response, "status", 200)
         if status >= 400:
-            raise RuntimeError(f"HTTP {status}")
+            try:
+                detail = _error_detail(self._response.read(4096))
+            except Exception:  # noqa: BLE001 - detail is best-effort
+                detail = ""
+            raise ApiHttpError(status, detail)
 
     def json(self) -> Any:
         return json.loads(self._response.read().decode("utf-8"))
@@ -236,7 +271,11 @@ class _UrllibTransport:
         try:
             response = urllib_request.urlopen(request, timeout=self.timeout)
         except urllib_error.HTTPError as error:
-            raise RuntimeError(f"HTTP {error.code}") from None
+            try:
+                detail = _error_detail(error.read(4096))
+            except Exception:  # noqa: BLE001 - detail is best-effort
+                detail = ""
+            raise ApiHttpError(error.code, detail) from None
         return _UrllibResponse(response)
 
     def get(self, url: str) -> _Response:
@@ -249,9 +288,13 @@ class _UrllibTransport:
         if parsed.scheme not in ("http", "https") or not parsed.hostname:
             raise ValueError("API base must be an HTTP or HTTPS URL")
         boundary = "docsqa-" + secrets.token_hex(16)
+        safe_name = (
+            Path(filename).name.replace("\\", "_").replace('"', "%22")
+            .replace("\r", "%0D").replace("\n", "%0A")
+        )
         prefix = (
             f"--{boundary}\r\n"
-            f'Content-Disposition: form-data; name="file"; filename="{Path(filename).name}"\r\n'
+            f'Content-Disposition: form-data; name="file"; filename="{safe_name}"\r\n'
             f"Content-Type: {content_type}\r\n\r\n"
         ).encode()
         suffix = f"\r\n--{boundary}--\r\n".encode("ascii")
@@ -533,6 +576,11 @@ def build_ui(api_base: str, client: object | None = None) -> gr.Blocks:
                         f"Uploaded {source}, but the document list did not refresh.",
                     )
                 return None, group, list_status, f"Uploaded and indexed {source}."
+            except ApiHttpError as error:
+                reason = escape(error.detail, quote=True)
+                return None, gr.update(), "", (
+                    f"Upload failed: {reason}." if reason else "Upload failed. Check that the PDF is valid and the API is available."
+                )
             except (ValueError, RuntimeError, OSError, http.client.HTTPException, urllib_error.URLError):
                 return None, gr.update(), "", "Upload failed. Check that the PDF is valid and the API is available."
 

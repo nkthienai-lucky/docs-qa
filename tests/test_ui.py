@@ -580,3 +580,71 @@ def test_ask_ui_handler_keeps_doc_id_when_listing_fails():
             raise RuntimeError("down")
 
     assert _make_ask_ui_handler(Client())("q", "v2a", None)[3][0].source == "abc123"
+
+
+def test_multipart_filename_is_escaped(monkeypatch) -> None:
+    import io
+
+    from docsqa import ui
+
+    sent: list[bytes] = []
+
+    class Conn:
+        def __init__(self, *a, **k): ...
+        def putrequest(self, *a): ...
+        def putheader(self, *a): ...
+        def endheaders(self): ...
+        def send(self, data): sent.append(data)
+        def getresponse(self): return object()
+        def close(self): ...
+
+    monkeypatch.setattr(ui.http.client, "HTTPConnection", Conn)
+    ui._UrllibTransport()._post_multipart(
+        "http://api.test/documents", 'a"b\r\nX-Evil: 1.pdf', io.BytesIO(b"%PDF"), "application/pdf"
+    )
+    head = sent[0].decode()
+    assert head.count("\r\n") == 4 and "\r\nX-Evil" not in head
+    assert 'filename="a%22b%0D%0AX-Evil: 1.pdf"' in head
+
+
+def test_upload_http_error_surfaces_escaped_api_detail() -> None:
+    from docsqa.ui import ApiHttpError
+
+    class Api(FakeApi):
+        def upload_document(self, path):
+            raise ApiHttpError(422, "PDF exceeds page limit of 300 <b>")
+
+    app = build_ui("http://localhost:8000", client=Api())
+    handler = next(fn for fn in app.fns.values() if fn.fn.__name__ == "upload_document")
+    message = handler.fn("sample.pdf")[3]
+    assert "PDF exceeds page limit of 300 &lt;b&gt;" in message
+    assert "<b>" not in message
+
+
+def test_error_detail_parsing_is_bounded_and_type_checked() -> None:
+    from docsqa.ui import _error_detail
+
+    assert _error_detail(b'{"detail": "PDF parsing timed out"}') == "PDF parsing timed out"
+    assert _error_detail(b'{"detail": [1]}') == ""
+    assert _error_detail(b"not json") == ""
+    assert len(_error_detail(b'{"detail": "' + b"x" * 1000 + b'"}')) == 200
+
+
+def test_duplicate_filenames_get_doc_id_suffix_only_when_needed() -> None:
+    from docsqa.ui import _with_filenames
+
+    class Client:
+        def list_documents(self):
+            return [
+                {"doc_id": "aaaaaa111", "source": "same.pdf"},
+                {"doc_id": "bbbbbb222", "source": "same.pdf"},
+                {"doc_id": "cccccc333", "source": "other.pdf"},
+            ]
+
+    def cite(doc):
+        return Citation(source=doc, page_start=1, page_end=1, section=None, chunk_id=f"{doc}:1", excerpt="x")
+
+    out = _with_filenames(Client(), [cite("aaaaaa111"), cite("bbbbbb222"), cite("cccccc333"), cite("aaaaaa111")])
+    assert [c.source for c in out] == [
+        "same.pdf [aaaaaa]", "same.pdf [bbbbbb]", "other.pdf", "same.pdf [aaaaaa]",
+    ]
