@@ -66,6 +66,7 @@ def test_collect_worker_result_reports_crashed_worker_promptly() -> None:
     assert not process.is_alive()
 
 
+def test_pipeline_options_use_cuda_when_available() -> None:
     options = pipeline_options()
 
     import torch

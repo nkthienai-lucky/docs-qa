@@ -133,7 +133,11 @@ class OllamaEmbedder:
         return self._embed(texts)
 
     def embed_query(self, q: str) -> list[float]:
-        text = f"Instruct: {self.query_instruction}\nQuery: {q}"
+        text = (
+            f"Instruct: {self.query_instruction}\nQuery: {q}"
+            if self.query_instruction
+            else q
+        )
         return self._embed([text])[0]
 
     def _embed(self, texts: list[str]) -> list[list[float]]:

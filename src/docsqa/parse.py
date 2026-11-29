@@ -106,7 +106,7 @@ def _collect_worker_result(process: mp.Process, queue: Any, timeout_s: int) -> A
             if process.is_alive():
                 process.terminate()
                 process.join()
-            raise IngestError("parser exited without text")
+            raise IngestError("parse timed out")
         try:
             message = queue.get(timeout=min(0.1, remaining))
         except Empty:

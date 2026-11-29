@@ -249,6 +249,7 @@ def test_held_out_batch_validation_failure_writes_no_partial_records(tmp_path):
     assert not path.exists() or path.read_text(encoding="utf-8") == ""
 
 
+def test_run_config_records_answer_and_retrieval_metrics(tmp_path):
     fake_pipeline = FakePipeline()
     pipeline = type(
         "Pipeline",

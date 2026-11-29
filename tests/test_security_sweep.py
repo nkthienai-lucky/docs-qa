@@ -146,19 +146,12 @@ def test_serve_functions_default_to_loopback_with_private_container_override(mon
     assert captured["server_port"] == 7860
 
 
-def test_stage3_docs_record_v2a_default_and_local_waiver():
+def test_readme_records_v2a_default_and_final_report():
+    # The roadmap lives in a sibling repository, so only this repo's README is checked.
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    roadmap = (
-        ROOT.parent / "AI-Engineer-Roadmap/docs/cores/03-RAG/07-project-docs-qa.md"
-    ).read_text(encoding="utf-8")
 
     assert "Runtime/API/UI default retrieval is **V2a" in readme
     assert "eval/protocol-v2/report-final-rerun-gpu-api/" in readme
-    assert "Selected runtime/demo default: V2a" in roadmap
-    assert "local-first deployment waiver" in roadmap
-    assert "eval/protocol-v2/report-final-rerun-gpu-api/" in roadmap
-    assert "confidence-interval lower bounds" in roadmap
-    assert "public deployment is not complete" in roadmap
 
 
 def test_cloudflare_runtime_endpoint_rejects_credentials_and_bad_ports():

@@ -5,10 +5,10 @@ A local, handwritten document-question-answering project with page-aware citatio
 ## Status
 
 - Stage 3 implementation, evaluation, security sweep, and UI are complete for the current local deployment scope.
-- Runtime/API/UI default retrieval is **V2a (dense candidates + cross-encoder reranking)**, predeclared from dev tuning with the primary judge before held-out execution. Explicit `config="v1"`, `v2b`, or `v2b_norerank` remains supported for comparison and compatibility.
+- Runtime/API/UI default retrieval is **V2a (dense candidates + cross-encoder reranking)**. Note: on the dev split the primary judge showed no detectable difference between V2a and V1 (see [eval/protocol-v2/README.md](eval/protocol-v2/README.md)), so V2a is a documented choice rather than a result the dev data selected on its own. Explicit `config="v1"`, `v2b`, or `v2b_norerank` remains supported for comparison and compatibility.
 - The final evaluation report is [eval/protocol-v2/report-final-rerun-gpu-api/](eval/protocol-v2/report-final-rerun-gpu-api/). It is a full rerun after an interrupted held-out attempt, not a pristine first-pass held-out run; this limitation is recorded in the report and ledger.
 - Stage 3 verification: full GPU rerun 80/80 results and API judge 72/72 in-scope samples were recorded for the historical baseline. Rerun `uv run pytest -q` for a fresh pass count.
-- Runtime deployment now targets the VPS with Docker Compose: see [VPS operations](docs/deployment-vps.md). The CPU image is built and the private database is healthy; API startup awaits runtime provider configuration. The Gradio UI is a separate private loopback service using the same image. No public production deployment is claimed.
+- Runtime deployment now targets the VPS with Docker Compose: see [VPS operations](docs/deployment-vps.md). The CPU image is built and the private database is healthy; The Gradio UI is a separate service using the same image; per [VPS operations](docs/deployment-vps.md) it is published over HTTPS behind a Gradio login while the API stays loopback-only. Auth, rate limits and quotas for general public use are still open work.
 
 ## Architecture
 
@@ -17,7 +17,7 @@ PDF upload -> validate -> Docling parse -> page-aware chunks -> Ollama embedding
                                                                                   |
 Question -> dense vector retrieval ----------------------------------------------+
          -> BM25 -> reciprocal-rank fusion -> optional cross-encoder (V2a is the runtime default; CPU is the safe default, CUDA is opt-in after VRAM checks)
-         -> grounded prompt (top-1 reranked passage by default) -> Ollama generator -> answer + source/page/excerpt citations
+         -> grounded prompt (top-5 reranked passages by default (`generation_k`, 1..5)) -> Ollama generator -> answer + source/page/excerpt citations
 
 Evaluation package (separate from API/UI): frozen questions -> config runner -> retrieval/Ragas metrics -> reports
 ```
@@ -72,7 +72,7 @@ Runtime infrastructure is **not deployment authorization**. The Render template
 is retained only as a non-runnable legacy skeleton with operator-supplied approval;
 it has no authenticated ingress and is not a supported public deployment. V2a still
 means dense retrieval plus reranking (external reranking in cloud); all four
-retrieval modes and top-1 generation context remain available. UI remains private: `DOCSQA_API_BASE` points the containerized Gradio client to
+retrieval modes remain available; generation context size is set by `generation_k`. UI remains private: `DOCSQA_API_BASE` points the containerized Gradio client to
 `http://api:8000`, while the UI itself publishes only loopback port `7860`.
 `DOCSQA_UI_HOST` defaults to `127.0.0.1` and accepts an IP address or hostname
 (not a URL or host:port); Compose sets it to `0.0.0.0` inside the container
@@ -131,7 +131,7 @@ Runtime never uses `API_JUDGE_*`; those remain eval-only. Empty
 `Given a web search query, retrieve relevant passages`. Document canonicalization
 is unchanged. Cloud API provider requests use bounded 8 MiB JSON responses, no
 redirects, no retries/fallback, and a finite socket timeout (not a hard total
-deadline). Local Ollama adapters call `/api/embed` and `/api/generate` directly
+deadline). Local Ollama adapters call `/api/embed` and `/api/chat` directly
 with a finite timeout; they do not use the cloud provider transport's redirect
 or response-size controls. Keep `OLLAMA_HOST` on a trusted local endpoint.
 Root hosts gain `/v1`; custom prefixes are preserved; recognized terminal

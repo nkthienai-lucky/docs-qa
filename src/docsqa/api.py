@@ -332,7 +332,7 @@ def create_app(
                 raise HTTPException(error.status_code, str(error)) from error
             except IngestError as error:
                 detail = str(error).lower()
-                if "timeout" in detail:
+                if "timeout" in detail or "timed out" in detail:
                     safe_detail = "PDF parsing timed out"
                 elif "page limit" in detail:
                     safe_detail = "PDF exceeds page limit"

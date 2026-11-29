@@ -9,7 +9,7 @@ import psycopg
 
 from .chunking import Chunk
 
-# Filtered-search strategy: this deployment's image (pgvector/pgvector:pg16)
+# Filtered-search strategy: this deployment's image (pgvector/pgvector:pg17)
 # ships pgvector 0.8.7 >= 0.8.0, so `hnsw.iterative_scan` is available and is
 # used (strict_order) for doc_ids-filtered queries. This keeps HNSW candidates
 # flowing past the filter so a k-candidate request over a filtered subset can
