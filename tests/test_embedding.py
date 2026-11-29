@@ -199,3 +199,45 @@ def test_api_embedding_sanitizes_transport_error(monkeypatch):
         adapter.embed_query("q")
     assert caught.value.__context__ is None
     assert "sentinel" not in "".join(traceback.format_exception(caught.value))
+
+
+def test_ollama_documents_are_batched_in_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+
+    def fake_urlopen(request, timeout=None):
+        body = json.loads(request.data.decode("utf-8"))
+        calls.append(body["input"])
+        return _FakeResponse(
+            {"embeddings": [[float(t.split("-")[1]) + 1.0, 1.0] for t in body["input"]]}
+        )
+
+    monkeypatch.setattr(embedding_module, "urlopen", fake_urlopen)
+    embedder = OllamaEmbedder("http://127.0.0.1:11434", "m", "")
+    texts = [f"t-{i}" for i in range(150)]
+    vectors = embedder.embed_documents(texts)
+    assert [len(c) for c in calls] == [64, 64, 22]
+    assert [t for c in calls for t in c] == texts
+    assert len(vectors) == 150 and embedder.dim == 2
+    ratios = [round(v[0] / v[1], 6) for v in vectors]
+    assert ratios == [i + 1.0 for i in range(150)]
+
+
+def test_api_documents_are_batched_in_order(monkeypatch) -> None:
+    calls: list[list[str]] = []
+
+    def post(url, token, payload, timeout):
+        calls.append(payload["input"])
+        return {
+            "data": [
+                {"index": i, "embedding": [float(t.split("-")[1]) + 1.0, 1.0]}
+                for i, t in reversed(list(enumerate(payload["input"])))
+            ]
+        }
+
+    monkeypatch.setattr("docsqa.provider_http.post_json", post)
+    adapter = embedding_module.OpenAICompatibleEmbedder("https://host", "e", "tok", "")
+    texts = [f"t-{i}" for i in range(150)]
+    vectors = adapter.embed_documents(texts)
+    assert [len(c) for c in calls] == [64, 64, 22]
+    assert [round(v[0] / v[1], 6) for v in vectors] == [i + 1.0 for i in range(150)]
+    assert adapter.dim == 2

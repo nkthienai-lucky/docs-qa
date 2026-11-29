@@ -26,6 +26,9 @@ def l2_normalize(vector: list[float]) -> list[float]:
     return [x / norm for x in vector]
 
 
+EMBED_BATCH_SIZE = 64
+
+
 class EmbeddingError(Exception):
     """Sanitized API embedding failure."""
 
@@ -59,6 +62,12 @@ class OpenAICompatibleEmbedder:
         return self.embed_documents([text])[0]
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        vectors: list[list[float]] = []
+        for start in range(0, len(texts), EMBED_BATCH_SIZE):
+            vectors.extend(self._embed(texts[start : start + EMBED_BATCH_SIZE]))
+        return vectors
+
+    def _embed(self, texts: list[str]) -> list[list[float]]:
         from . import provider_http
 
         if not texts:
@@ -130,7 +139,10 @@ class OllamaEmbedder:
         self.dim = 0  # discovered from the first response
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
-        return self._embed(texts)
+        vectors: list[list[float]] = []
+        for start in range(0, len(texts), EMBED_BATCH_SIZE):
+            vectors.extend(self._embed(texts[start : start + EMBED_BATCH_SIZE]))
+        return vectors
 
     def embed_query(self, q: str) -> list[float]:
         text = (
