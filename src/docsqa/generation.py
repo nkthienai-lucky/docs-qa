@@ -184,4 +184,13 @@ class OllamaGenerator:
             ) from error
         except URLError as error:
             raise GeneratorError(f"ollama chat failed: {error.reason}") from error
-        return body["message"]["content"]
+        except (ValueError, OSError):
+            # Malformed JSON/UTF-8 or a truncated read: never leak as a 500.
+            raise GeneratorError("ollama chat returned an invalid response") from None
+        try:
+            content = body["message"]["content"]
+        except (KeyError, TypeError):
+            content = None
+        if not isinstance(content, str):
+            raise GeneratorError("ollama chat returned an invalid response")
+        return content

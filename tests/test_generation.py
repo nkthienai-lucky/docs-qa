@@ -270,3 +270,20 @@ def test_api_generation_transport_error_has_no_chain(monkeypatch):
         OpenAICompatibleGenerator("https://host", "chat", "token").generate([])
     assert caught.value.__context__ is caught.value.__cause__ is None
     assert "sentinel" not in "".join(traceback.format_exception(caught.value))
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [b"<html>oops", b"\xff\xfe", b"[]", b'{"message": {}}', b'{"message": {"content": 5}}'],
+)
+def test_malformed_ollama_body_raises_generator_error(
+    monkeypatch: pytest.MonkeyPatch, raw: bytes
+) -> None:
+    class Raw(_FakeResponse):
+        def read(self) -> bytes:
+            return raw
+
+    monkeypatch.setattr(generation_module, "urlopen", lambda *a, **k: Raw({}))
+    generator = OllamaGenerator(host="http://127.0.0.1:11434", model="m", num_ctx=4096)
+    with pytest.raises(GeneratorError):
+        generator.generate([{"role": "user", "content": "q"}])
