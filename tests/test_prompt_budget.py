@@ -87,12 +87,18 @@ def test_five_512_word_chunks_fit_budget_for_large_context_window() -> None:
     assert response.abstained is False
 
 
-def test_default_settings_budget_rejects_five_full_chunks_known_limitation() -> None:
-    # Characterises the documented limitation: the default NUM_CTX (4096) leaves
-    # a budget below five 512-word chunks, so full-size asks are rejected.
+def test_default_settings_budget_accepts_five_full_chunks() -> None:
+    settings = Settings(_env_file=None)
+    budget = resolve_prompt_token_budget(settings)
+    assert budget == 8192 - 256 - 5 * 600
+    p = Pipeline({"v1": Retriever()}, Generator(), final_k=5, prompt_token_budget=budget)
+    assert p.ask("short question", config="v1", hits=_big_hits()).abstained is False
+
+
+def test_small_num_ctx_still_rejects_five_full_chunks() -> None:
     from docsqa.pipeline import PromptBudgetError
 
-    settings = Settings(_env_file=None)
+    settings = Settings(_env_file=None, num_ctx=4096)
     budget = resolve_prompt_token_budget(settings)
     p = Pipeline({"v1": Retriever()}, Generator(), final_k=5, prompt_token_budget=budget)
     with pytest.raises(PromptBudgetError):

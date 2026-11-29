@@ -28,7 +28,7 @@ def test_env_file_ignored_example_tracked() -> None:
 
 def test_generation_limits_default_to_efficient_positive_values() -> None:
     settings = Settings(_env_file=None)
-    assert settings.num_ctx == 4096
+    assert settings.num_ctx == 8192
     assert settings.generator_num_predict == 256
     assert settings.reranker_device == "cpu"
     assert settings.generation_k == 5

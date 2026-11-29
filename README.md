@@ -59,7 +59,7 @@ Current limitations include a single baseline document, a single locally authore
 
 ## Known limitations
 
-- Prompt budget: `resolve_prompt_token_budget` (api.py) subtracts `generation_k * 600` and `generator_num_predict` from `NUM_CTX`, and the pipeline then also counts the actual context words, so the reserve is applied twice. With the default `NUM_CTX=4096` the budget is 840, so five full 512-word chunks are rejected (`PromptBudgetError`); use `NUM_CTX=32768` (budget 29512) for full-size contexts. Small values reject normal asks.
+- Prompt budget: `resolve_prompt_token_budget` (api.py) subtracts `generation_k * 600` and `generator_num_predict` from `NUM_CTX`, and the pipeline then also counts the actual context words, so the reserve is applied twice. The default `NUM_CTX=8192` gives a budget of 4936, enough for five full 512-word chunks; `NUM_CTX=4096` (budget 840) rejects them with `PromptBudgetError`, so do not set it below 8192 with `GENERATION_K=5`.
 - Accents are stripped before dense embedding; this is untested on Vietnamese.
 - The baseline evaluation corpus is an English book, not Vietnamese text.
 - Gradio login holders also hold admin rights, because the UI container carries `DOCSQA_ADMIN_TOKEN`.
