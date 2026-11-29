@@ -60,6 +60,15 @@ class ParsedAnswer:
     invalid_cited: list[int]
 
 
+def _is_abstention(text: str) -> bool:
+    """Exact abstention sentence, tolerating stray [N] markers and trailing punctuation.
+
+    Equality (not startswith) so partial answers that begin with the same words are kept.
+    """
+    core = re.sub(r"\s*\[\d+\]", "", text).strip().rstrip(".").strip()
+    return core == ABSTAIN.rstrip(".").strip()
+
+
 def parse_answer(raw: str, n_contexts: int) -> ParsedAnswer:
     """Extract [N] markers in order; track out-of-range indices for abstention."""
     text = raw.strip()
@@ -75,7 +84,7 @@ def parse_answer(raw: str, n_contexts: int) -> ParsedAnswer:
     return ParsedAnswer(
         text=text,
         cited=cited,
-        abstained=text == ABSTAIN,
+        abstained=_is_abstention(text),
         invalid_cited=invalid_cited,
     )
 

@@ -59,6 +59,7 @@ Current limitations include a single baseline document, a single locally authore
 
 ## Known limitations
 
+- Abstention parsing: the abstention sentence is recognised even with a stray `[N]` marker or trailing period (exact match after stripping, not a prefix match). This post-dates the recorded evaluation, whose numbers were produced with the older exact-string rule.
 - Prompt budget: `resolve_prompt_token_budget` (api.py) subtracts `generation_k * 600` and `generator_num_predict` from `NUM_CTX`, and the pipeline then also counts the actual context words, so the reserve is applied twice. The default `NUM_CTX=8192` gives a budget of 4936, enough for five full 512-word chunks; `NUM_CTX=4096` (budget 840) rejects them with `PromptBudgetError`, so do not set it below 8192 with `GENERATION_K=5`.
 - Accents are stripped before dense embedding; this is untested on Vietnamese.
 - The baseline evaluation corpus is an English book, not Vietnamese text.

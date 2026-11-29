@@ -287,3 +287,18 @@ def test_malformed_ollama_body_raises_generator_error(
     generator = OllamaGenerator(host="http://127.0.0.1:11434", model="m", num_ctx=4096)
     with pytest.raises(GeneratorError):
         generator.generate([{"role": "user", "content": "q"}])
+
+
+def test_abstention_sentence_with_stray_citation_is_still_an_abstention():
+    from docsqa.generation import ABSTAIN, parse_answer
+
+    for raw in (f"{ABSTAIN} [1]", f"{ABSTAIN[:-1]} [2].", f"  {ABSTAIN}  "):
+        assert parse_answer(raw, n_contexts=3).abstained is True
+
+
+def test_partial_answer_starting_like_abstention_is_not_an_abstention():
+    from docsqa.generation import parse_answer
+
+    raw = "Tài liệu không có đủ thông tin để trả lời đầy đủ, nhưng nêu rằng X là Y [1]."
+    parsed = parse_answer(raw, n_contexts=3)
+    assert parsed.abstained is False and parsed.cited == [1]

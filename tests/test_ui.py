@@ -648,3 +648,14 @@ def test_duplicate_filenames_get_doc_id_suffix_only_when_needed() -> None:
     assert [c.source for c in out] == [
         "same.pdf [aaaaaa]", "same.pdf [bbbbbb]", "other.pdf", "same.pdf [aaaaaa]",
     ]
+
+
+def test_ask_error_shows_api_detail_escaped():
+    from docsqa.ui import ApiHttpError, _make_ask_ui_handler
+
+    class Client:
+        def ask(self, question, config, doc_ids):
+            raise ApiHttpError(400, "prompt <b>too</b> large")
+
+    out = _make_ask_ui_handler(Client())("q", "v2a", None)
+    assert "HTTP 400" in out[-1] and "too" in out[-1] and "<b>" not in out[-1]

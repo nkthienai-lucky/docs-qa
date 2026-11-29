@@ -382,7 +382,9 @@ class _ApiClient:
 
 
 def _safe_error(error: Exception) -> str:
-    return escape(str(error), quote=True)
+    detail = getattr(error, "detail", "")
+    text = f"{error}: {detail}" if detail else str(error)
+    return escape(text, quote=True)
 
 
 def _make_ask_handler(client: object):

@@ -227,7 +227,7 @@ def create_app(
         return JSONResponse(status_code=422, content={"detail": "invalid request"})
 
     @app.get("/health")
-    def health() -> dict[str, str]:
+    async def health() -> dict[str, str]:  # async: never waits for a free worker thread
         return {"status": "ok"}
 
     @app.get("/ready")
