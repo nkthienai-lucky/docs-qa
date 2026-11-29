@@ -61,3 +61,22 @@ def test_env_example_contains_no_secret_values() -> None:
     assert "sk-" not in example
     assert "ANTHROPIC_AUTH_TOKEN=" in example
     assert "sk-" not in example
+
+
+def test_env_example_copied_to_env_loads(tmp_path: Path, monkeypatch) -> None:
+    for key in ("NUM_CTX", "RERANKER_BATCH_SIZE", "DATABASE_URL", "OLLAMA_HOST"):
+        monkeypatch.delenv(key, raising=False)
+    env = tmp_path / ".env"
+    env.write_text((ROOT / ".env.example").read_text())
+    settings = Settings(_env_file=env)
+    assert settings.num_ctx == Settings(_env_file=None).num_ctx
+    assert settings.reranker_batch_size is None
+
+
+def test_empty_env_does_not_weaken_validation(monkeypatch) -> None:
+    monkeypatch.setenv("NUM_CTX", "0")
+    with pytest.raises(ValueError):
+        Settings(_env_file=None)
+    monkeypatch.setenv("NUM_CTX", "abc")
+    with pytest.raises(ValueError):
+        Settings(_env_file=None)
