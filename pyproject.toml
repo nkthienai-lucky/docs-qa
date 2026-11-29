@@ -16,6 +16,10 @@ dependencies = [
   "rank-bm25>=0.2,<1",
   "langchain-community==0.3.29",
   "transformers==5.17.0",
+  "python-multipart>=0.0.9",
+  "pyyaml>=6",
+  "numpy>=1.26",
+  "openai>=1",
 ]
 
 [project.scripts]

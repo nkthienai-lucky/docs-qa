@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 import http.client
 import ipaddress
 import json
@@ -131,6 +132,24 @@ def _make_document_selection_handler(items: list[dict[str, Any]]):
     return handle_selection
 
 
+def _with_filenames(client: object, citations: list[Citation]) -> list[Citation]:
+    """Show document filenames instead of hash ids; keep ids if lookup fails."""
+    lister = getattr(client, "list_documents", None)
+    if not citations or lister is None:
+        return citations
+    try:
+        names = {
+            str(item.get("doc_id", "")): str(item.get("source", ""))
+            for item in lister()
+        }
+    except (ValueError, RuntimeError, OSError, AttributeError, http.client.HTTPException, urllib_error.URLError):
+        return citations
+    return [
+        replace(citation, source=names.get(citation.source) or citation.source)
+        for citation in citations
+    ]
+
+
 def _make_ask_ui_handler(client: object):
     """Ask handler that also populates the selectable citation inspector."""
     def handle_ask(
@@ -139,14 +158,15 @@ def _make_ask_ui_handler(client: object):
         try:
             selected = [value for value in (doc_ids or []) if value]
             response = client.ask(question, config, selected or None)
-            labels = _citation_labels(response.citations)
+            citations = _with_filenames(client, response.citations)
+            labels = _citation_labels(citations)
             selected_label = labels[0] if labels else None
-            detail = _selected_citation_detail(response.citations, selected_label)
+            detail = _selected_citation_detail(citations, selected_label)
             return (
                 answer_display_text(response.answer),
                 gr.update(choices=labels, value=selected_label),
                 detail,
-                response.citations,
+                citations,
                 (
                     "Answer abstained; no supported answer was found."
                     if response.abstained

@@ -546,3 +546,37 @@ def test_runtime_setup_clears_keys_only_after_success(succeeds):
     else:
         assert all(value == gr.update() for value in result[1:])
     assert "secret" not in str(result)
+
+
+def test_ask_ui_handler_shows_filename_instead_of_doc_id():
+    from docsqa.pipeline import AnswerResponse, Citation, RetrievalInfo
+    from docsqa.ui import _make_ask_ui_handler
+
+    citation = Citation("abc123", 1, 1, None, "abc123:0", "text", 1)
+
+    class Client:
+        def ask(self, question, config, doc_ids):
+            return AnswerResponse("ok [1]", False, [citation], RetrievalInfo("v2a", [], []))
+
+        def list_documents(self):
+            return [{"doc_id": "abc123", "source": "report.pdf"}]
+
+    _, picker, detail, citations, _ = _make_ask_ui_handler(Client())("q", "v2a", None)
+    assert citations[0].source == "report.pdf"
+    assert "report.pdf" in detail
+
+
+def test_ask_ui_handler_keeps_doc_id_when_listing_fails():
+    from docsqa.pipeline import AnswerResponse, Citation, RetrievalInfo
+    from docsqa.ui import _make_ask_ui_handler
+
+    citation = Citation("abc123", 1, 1, None, "abc123:0", "text", 1)
+
+    class Client:
+        def ask(self, question, config, doc_ids):
+            return AnswerResponse("ok [1]", False, [citation], RetrievalInfo("v2a", [], []))
+
+        def list_documents(self):
+            raise RuntimeError("down")
+
+    assert _make_ask_ui_handler(Client())("q", "v2a", None)[3][0].source == "abc123"
