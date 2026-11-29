@@ -122,3 +122,12 @@ def test_page_cap_and_timeout_raise_ingest_error(tmp_path: Path) -> None:
         parse_pdf(pdf, max_pages=2)
     with pytest.raises(IngestError, match="timed out"):
         parse_pdf(pdf, timeout_s=0)
+
+
+def test_encrypt_marker_in_trailer_is_detected(tmp_path: Path) -> None:
+    pdf = tmp_path / "trailer-encrypted.pdf"
+    pdf.write_bytes(
+        b"%PDF-1.4\n" + b"x" * 300_000 + b"\ntrailer\n<< /Encrypt 5 0 R >>\n%%EOF"
+    )
+    with pytest.raises(IngestError, match="encrypted"):
+        parse_pdf(pdf)

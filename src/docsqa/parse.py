@@ -130,7 +130,7 @@ def parse_pdf(path: Path, max_pages: int = 300, timeout_s: int = 300) -> list[Bl
         raise IngestError(f"cannot read PDF {path.name}: {error}") from error
     if not data.startswith(b"%PDF-"):
         raise IngestError("input is not a PDF")
-    if b"/Encrypt" in data[:100_000]:
+    if b"/Encrypt" in data[:100_000] or b"/Encrypt" in data[-100_000:]:
         raise IngestError("encrypted PDFs are not supported")
 
     context = mp.get_context("spawn")
