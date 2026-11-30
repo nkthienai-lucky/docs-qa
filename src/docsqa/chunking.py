@@ -45,6 +45,38 @@ def _sections(blocks: list[Block]) -> list[tuple[str | None, list[Block]]]:
     return sections
 
 
+def _packed_sections(
+    blocks: list[Block], size: int, count_tokens: TokenCounter
+) -> list[tuple[str | None, list[tuple[str, int]]]]:
+    """Pack consecutive whole sections into groups that fit in one chunk.
+
+    Docling tags many short labels ("Exercises", "Language help") as section
+    headers; one chunk per header would produce hundreds of tiny chunks. Whole
+    sections are packed while the group still fits in ``size``; a group takes
+    the heading of its first section. A section larger than ``size`` forms its
+    own group and is windowed with overlap by the caller.
+    """
+    groups: list[tuple[str | None, list[tuple[str, int]]]] = []
+    group_section: str | None = None
+    group: list[tuple[str, int]] = []
+    for section, section_blocks in _sections(blocks):
+        tokens = [
+            (token, block.page) for block in section_blocks for token in block.text.split()
+        ]
+        if not tokens:
+            continue
+        if group:
+            combined = " ".join(token for token, _ in [*group, *tokens])
+            if count_tokens(combined) <= size:
+                group.extend(tokens)
+                continue
+            groups.append((group_section, group))
+        group_section, group = section, tokens
+    if group:
+        groups.append((group_section, group))
+    return groups
+
+
 def chunk_blocks(
     blocks: list[Block],
     doc_id: str,
@@ -56,13 +88,7 @@ def chunk_blocks(
         raise ValueError("size must be positive and overlap must be smaller than size")
 
     chunks: list[Chunk] = []
-    for section, section_blocks in _sections(blocks):
-        token_pages: list[tuple[str, int]] = []
-        for block in section_blocks:
-            token_pages.extend((token, block.page) for token in block.text.split())
-        if not token_pages:
-            continue
-
+    for section, token_pages in _packed_sections(blocks, size, count_tokens):
         # The public token counter may be a model tokenizer. The built-in
         # window uses whitespace tokens, and validates the resulting text with
         # the supplied counter before accepting it.

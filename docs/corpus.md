@@ -31,6 +31,8 @@ The English PDF produced 8,720 page-aware blocks across PDF pages 3–265. With 
 
 The PDF has no usable Docling heading labels in this configuration, so the chunker uses fixed-size windows and preserves page ranges. The Math PDF was intentionally rejected by the parser's minimum usable-text check (`PDF contains no usable text`) after Docling returned image placeholders; it remains eligible only after an OCR/text-quality pass.
 
+**Update (2026-11-30): section headers and packing.** Since commit `f95f28c` the parser recognises Docling's `section_header` label, so the current parse yields 10,142 blocks with 1,447 headings (many are short labels such as "Exercises" or "Language help"). Splitting at every heading produced 1,464 chunks at size 512 (median 267 characters, 374 under 100). The chunker now packs consecutive whole sections into one chunk while it still fits the size limit; a chunk takes the heading of its first section, and a section larger than the limit is windowed on its own with overlap. The same parse now gives 210 chunks (median 478 words, minimum 94) with 180 distinct section labels, versus 212 with headings ignored. The 203-chunk sweep above and the recorded evaluation used the earlier no-heading behaviour and were not re-run.
+
 The long validation run also emitted Docling table-structure warnings for several complex tables. Docling retained their text as cells where it discarded an overlong predicted table structure; this is recorded as a known ingestion limitation rather than hidden.
 
 The English PDF's page 3 start is the PDF page index, not necessarily the printed page number. Citations therefore use PDF page ranges until a printed-page offset is explicitly verified.
