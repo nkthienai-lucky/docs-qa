@@ -59,6 +59,7 @@ Current limitations include a single baseline document, a single locally authore
 
 ## Known limitations
 
+- GPU reranker: measured on an RTX 5060 (8 GiB) with `RERANKER_DEVICE=cuda` plus Ollama `qwen3.5:9b` and `NUM_CTX=8192`, the GPU held 7.8 of 8.1 GiB while answering, so there is almost no headroom (Docling parsing also uses the GPU). It worked, but `cpu` stays the safe default; use `cuda` only when nothing else is loaded.
 - Abstention parsing: the abstention sentence is recognised even with a stray `[N]` marker or trailing period (exact match after stripping, not a prefix match). This post-dates the recorded evaluation, whose numbers were produced with the older exact-string rule.
 - Prompt budget: `resolve_prompt_token_budget` (api.py) subtracts `generation_k * 600` and `generator_num_predict` from `NUM_CTX`, and the pipeline then also counts the actual context words, so the reserve is applied twice. The default `NUM_CTX=8192` gives a budget of 4936, enough for five full 512-word chunks; `NUM_CTX=4096` (budget 840) rejects them with `PromptBudgetError`, so do not set it below 8192 with `GENERATION_K=5`.
 - Accents are stripped before dense embedding; this is untested on Vietnamese.
