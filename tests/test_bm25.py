@@ -238,3 +238,85 @@ def test_refresh_cannot_publish_during_search():
             assert search.result(timeout=5)[0][0] == "doc:0"
             refresh.result(timeout=5)
         assert index.chunk_ids == ["doc:1"]
+
+
+class _FingerprintStore:
+    """Store with a cheap corpus fingerprint; counts full snapshot reads."""
+
+    def __init__(self, chunks):
+        self.chunks = list(chunks)
+        self.version = 0
+        self.snapshot_calls = 0
+        self.fingerprint_calls = 0
+
+    def write(self, chunks):
+        self.chunks = list(chunks)
+        self.version += 1
+
+    def corpus_fingerprint(self):
+        self.fingerprint_calls += 1
+        return (self.version, len({c.doc_id for c in self.chunks}), len(self.chunks))
+
+    def bm25_snapshot(self, doc_ids=None):
+        self.snapshot_calls += 1
+        selected = [c for c in self.chunks if doc_ids is None or c.doc_id in doc_ids]
+        grouped = {}
+        for chunk in selected:
+            grouped[chunk.doc_id] = grouped.get(chunk.doc_id, 0) + 1
+        return selected, tuple(sorted(grouped.items()))
+
+
+def test_refresh_skips_snapshot_while_fingerprint_is_unchanged() -> None:
+    store = _FingerprintStore([_chunk(0, "initial needle", "a")])
+    index = BM25Index.from_store(store)
+    assert store.snapshot_calls == 1
+
+    for _ in range(5):
+        index.refresh_from_store(store)
+
+    assert store.snapshot_calls == 1
+    assert store.fingerprint_calls == 6
+    assert index.chunk_ids == ["a:0"]
+
+
+def test_refresh_rebuilds_after_ingest_and_delete() -> None:
+    # A third filler document keeps BM25 IDF positive for single-doc terms.
+    store = _FingerprintStore(
+        [_chunk(0, "initial needle", "a"), _chunk(0, "filler words", "c")]
+    )
+    index = BM25Index.from_store(store)
+
+    store.write(store.chunks + [_chunk(0, "newword needle", "b")])
+    index.refresh_from_store(store)
+    assert set(index.chunk_ids) == {"a:0", "b:0", "c:0"}
+    assert index.search("newword", 1)[0][0] == "b:0"
+
+    store.write([c for c in store.chunks if c.doc_id != "a"])
+    index.refresh_from_store(store)
+    assert set(index.chunk_ids) == {"b:0", "c:0"}
+    assert all(chunk_id != "a:0" for chunk_id, _ in index.search("initial", 5))
+    snapshots = store.snapshot_calls
+
+    index.refresh_from_store(store)
+    assert store.snapshot_calls == snapshots
+
+
+def test_refresh_detects_same_size_replacement_via_version_bump() -> None:
+    store = _FingerprintStore([_chunk(0, "oldword")])
+    index = BM25Index.from_store(store)
+
+    store.write([_chunk(0, "newword")])
+    index.refresh_from_store(store)
+
+    assert "newword" in index.tokenized_corpus[0]
+
+
+def test_refresh_fingerprint_is_scoped_to_doc_ids() -> None:
+    store = _FingerprintStore([_chunk(0, "alpha", "a"), _chunk(0, "beta", "b")])
+    index = BM25Index.from_store(store, ["a"])
+    assert index.chunk_ids == ["a:0"]
+
+    # Same corpus version, different scope: must not reuse the "a" snapshot.
+    index.refresh_from_store(store, ["b"])
+
+    assert index.chunk_ids == ["b:0"]

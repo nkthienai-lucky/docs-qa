@@ -600,3 +600,31 @@ def test_config_endpoint_allows_private_gateway_but_not_public_client(tmp_path, 
             headers={"Authorization": "Bearer test-admin"},
         )
         assert response.status_code == 403
+
+
+def test_ask_response_carries_full_cited_passage(tmp_path: Path) -> None:
+    from docsqa.chunking import Chunk
+    from docsqa.pipeline import Pipeline
+    from docsqa.store import Hit
+
+    passage = " ".join(f"word{index}" for index in range(100))  # > 200 chars
+
+    class Retriever:
+        def retrieve(self, question, doc_ids=None):
+            return [Hit(Chunk("doc:0", "doc", passage, 1, 1, None, 0), 0.9)]
+
+    class Generator:
+        def generate(self, messages):
+            return "Answer [1]"
+
+    client = TestClient(
+        create_app(
+            Pipeline({"v2a": Retriever()}, Generator()), FakeStore(), tmp_path / "u"
+        )
+    )
+
+    citation = client.post("/ask", json={"question": "q"}).json()["citations"][0]
+
+    assert citation["text"] == passage
+    assert len(citation["excerpt"]) <= 200
+    assert passage.startswith(citation["excerpt"])

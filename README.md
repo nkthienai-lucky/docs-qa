@@ -22,6 +22,8 @@ Question -> dense vector retrieval ---------------------------------------------
 Evaluation package (separate from API/UI): frozen questions -> config runner -> retrieval/Ragas metrics -> reports
 ```
 
+The BM25 index (V2b) is held in memory and refreshed only when the corpus changes: every ingest or delete bumps a `corpus_version` row in the same transaction (created by `ensure_schema`), and each V2b query compares that version plus the document/chunk counts with one small query instead of re-reading all chunks.
+
 ## Local setup
 
 Requirements: Python 3.12, `uv`, Docker with the pgvector image, and Ollama. The default DB is `roadmap_pg` on localhost with database `docsqa`; integration tests use `docsqa_test`. Ensure Postgres and Ollama are bound to `127.0.0.1` and are not exposed to an untrusted network.
@@ -49,7 +51,7 @@ The API can be started with `uv run python -c 'from docsqa.api import serve; ser
 
 ## Citation and safety contract
 
-Answers must be grounded in retrieved context and cite `[N]` markers that resolve to source, PDF page range, section, chunk ID, and a plain-text excerpt. If retrieval is empty or evidence is insufficient, the system abstains with the fixed Vietnamese sentence. Retrieved document text is treated as untrusted data, not instructions. Uploaded filenames are display metadata only; bytes are stored under a content-derived ID with upload size/type limits.
+Answers must be grounded in retrieved context and cite `[N]` markers that resolve to source, PDF page range, section, chunk ID, a short plain-text excerpt, and the full cited passage (`text`, the whole chunk, capped at 16,000 characters), which the UI shows when a source is opened. If retrieval is empty or evidence is insufficient, the system abstains with the fixed Vietnamese sentence. Retrieved document text is treated as untrusted data, not instructions. Uploaded filenames are display metadata only; bytes are stored under a content-derived ID with upload size/type limits. The 30 MB cap (`DEFAULT_MAX_BYTES`) is also enforced at the HTTP layer: `POST /documents` with a `Content-Length` above 30 MB plus 64 KiB of multipart overhead gets 413 before the body is read, and a body streamed without `Content-Length` is aborted with 413 once it passes that size.
 
 ## Corpus and limitations
 
@@ -61,12 +63,13 @@ Current limitations include a single baseline document, a single locally authore
 
 - GPU reranker: measured on an RTX 5060 (8 GiB) with `RERANKER_DEVICE=cuda` plus Ollama `qwen3.5:9b` and `NUM_CTX=8192`, the GPU held 7.8 of 8.1 GiB while answering, so there is almost no headroom (Docling parsing also uses the GPU). It worked, but `cpu` stays the safe default; use `cuda` only when nothing else is loaded.
 - Abstention parsing: the abstention sentence is recognised even with a stray `[N]` marker or trailing period (exact match after stripping, not a prefix match). This post-dates the recorded evaluation, whose numbers were produced with the older exact-string rule.
-- Prompt budget: `resolve_prompt_token_budget` (api.py) subtracts `generation_k * 600` and `generator_num_predict` from `NUM_CTX`, and the pipeline then also counts the actual context words, so the reserve is applied twice. The default `NUM_CTX=8192` gives a budget of 4936, enough for five full 512-word chunks; `NUM_CTX=4096` (budget 840) rejects them with `PromptBudgetError`, so do not set it below 8192 with `GENERATION_K=5`.
+- Prompt budget: `resolve_prompt_token_budget` (api.py) is `NUM_CTX - GENERATOR_NUM_PREDICT` (the answer reserve only); the pipeline then estimates the whole prompt (instructions, contexts and question) as `ceil(characters / 3)` tokens plus 8 per chat message and rejects it with `PromptBudgetError` above the budget. The generator's tokenizer is not available locally, so this is a conservative character estimate, not an exact count; it over-counts typical English and Vietnamese text. The default `NUM_CTX=8192` gives a budget of 7936, enough for five full 512-word chunks; `NUM_CTX=4096` (budget 3840) still rejects five full chunks, so keep 8192 with `GENERATION_K=5`; a budget below 512 fails closed at startup. Earlier versions subtracted `generation_k * 600` and also counted the context words (a double-counted reserve with a word count). This changes which `/ask` requests are rejected compared with the code behind the recorded evaluation; the evaluation runner never applied the prompt guard, so recorded scores are unaffected, but they were not re-run with it.
 - Accents are stripped before dense embedding; this is untested on Vietnamese.
 - The baseline evaluation corpus is an English book, not Vietnamese text.
 - Gradio login holders also hold admin rights, because the UI container carries `DOCSQA_ADMIN_TOKEN`.
 - `pytest`, `ragas` and `langchain-community` are installed as runtime dependencies in the image.
 - The evaluation numbers predate later pipeline changes and were not re-run (see Status).
+- Report generation: headline `thresholds` now describe the runtime default configuration `v2a` (named by `thresholds_config`; v1 is a fallback, every configuration stays in `thresholds_by_config`), and a pairwise verdict scored by one judge is that judge's verdict marked `basis: single_judge` instead of always `inconclusive` (multi-judge verdicts are `basis: judge_agreement`). The recorded reports under `eval/` were produced by the earlier code (v1 headline thresholds, single-judge pairwise verdicts forced to `inconclusive`) and were not regenerated.
 
 ## Security notes
 

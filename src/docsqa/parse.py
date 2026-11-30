@@ -83,21 +83,52 @@ def pipeline_options() -> Any:
     )
 
 
-def _parse_worker(path_str: str, queue: Any) -> None:
-    try:
-        from docling.datamodel.base_models import InputFormat
-        from docling.document_converter import DocumentConverter, PdfFormatOption
+_WORKER_ERRORS: tuple[type[BaseException], ...] = (
+    ValueError,
+    RuntimeError,
+    OSError,
+    ImportError,
+    AttributeError,
+    TypeError,
+    IndexError,
+    KeyError,
+)
 
-        options = pipeline_options()
-        converter = DocumentConverter(
-            format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)}
-        )
-        result = converter.convert(Path(path_str))
-        document = result.document
-        items = [item for item, _level in document.iterate_items()]
-        blocks = _blocks_from_items(items)
-        queue.put(("ok", blocks, len(getattr(document, "pages", {}))))
-    except (ValueError, RuntimeError, OSError, ImportError, AttributeError, TypeError) as exc:
+
+def _worker_errors() -> tuple[type[BaseException], ...]:
+    """Exceptions the parser worker reports instead of dying silently.
+
+    Docling and its model download path raise ``IndexError``/``KeyError`` on
+    malformed PDFs and ``httpx`` errors when a model fetch fails. ``httpx`` is
+    a transitive dependency, so it is only added when importable.
+    """
+    try:
+        import httpx
+    except ImportError:
+        return _WORKER_ERRORS
+    return (*_WORKER_ERRORS, httpx.HTTPError, httpx.InvalidURL)
+
+
+def _convert_to_blocks(path_str: str) -> tuple[list[tuple[str, int | None, str | None]], int]:
+    from docling.datamodel.base_models import InputFormat
+    from docling.document_converter import DocumentConverter, PdfFormatOption
+
+    options = pipeline_options()
+    converter = DocumentConverter(
+        format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)}
+    )
+    result = converter.convert(Path(path_str))
+    document = result.document
+    items = [item for item, _level in document.iterate_items()]
+    return _blocks_from_items(items), len(getattr(document, "pages", {}))
+
+
+def _parse_worker(path_str: str, queue: Any) -> None:
+    errors = _worker_errors()
+    try:
+        blocks, page_count = _convert_to_blocks(path_str)
+        queue.put(("ok", blocks, page_count))
+    except errors as exc:
         queue.put(("error", f"{type(exc).__name__}: {exc}"))
 
 
@@ -106,9 +137,7 @@ def _collect_worker_result(process: mp.Process, queue: Any, timeout_s: int) -> A
     while True:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            if process.is_alive():
-                process.terminate()
-                process.join()
+            _stop_worker(process)
             raise IngestError("parse timed out")
         try:
             message = queue.get(timeout=min(0.1, remaining))
@@ -120,6 +149,16 @@ def _collect_worker_result(process: mp.Process, queue: Any, timeout_s: int) -> A
         # The full result is already in hand. Do not discard it because a
         # worker is slow to release model resources after queue.put().
         return message
+
+
+def _stop_worker(process: mp.Process, grace_s: float = 5.0) -> None:
+    """Terminate a still-running worker and reap it so no zombie is left."""
+    if process.is_alive():
+        process.terminate()
+    process.join(grace_s)
+    if process.is_alive():
+        process.kill()
+        process.join()
 
 
 def parse_pdf(path: Path, max_pages: int = 300, timeout_s: int = 300) -> list[Block]:
@@ -141,8 +180,7 @@ def parse_pdf(path: Path, max_pages: int = 300, timeout_s: int = 300) -> list[Bl
     process = context.Process(target=_parse_worker, args=(str(path), queue))
     process.start()
     message = _collect_worker_result(process, queue, timeout_s)
-    if process.is_alive():
-        process.terminate()
+    _stop_worker(process)
     if message[0] == "error":
         raise IngestError(message[1])
     _, raw_blocks, page_count = message

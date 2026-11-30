@@ -44,6 +44,7 @@ class EmbedderMismatchError(Exception):
 
 
 _CHUNK_COLUMNS = "chunk_id, doc_id, text, page_start, page_end, section, ordinal"
+_BUMP_CORPUS_VERSION = "UPDATE corpus_version SET version = version + 1 WHERE id = 1"
 
 
 def _vector_literal(vector: list[float]) -> str:
@@ -250,6 +251,20 @@ class VectorStore:
                 "CREATE INDEX IF NOT EXISTS chunks_embedding_hnsw "
                 "ON chunks USING hnsw (embedding vector_cosine_ops)"
             )
+            # Corpus version: bumped in the same transaction as every chunk
+            # write, so readers (the BM25 index) can detect changes with one
+            # tiny query instead of re-reading every chunk.
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS corpus_version (
+                    id integer PRIMARY KEY, version bigint NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                "INSERT INTO corpus_version (id, version) VALUES (1, 0) "
+                "ON CONFLICT (id) DO NOTHING"
+            )
 
     @_serialized
     def upsert_document(
@@ -302,6 +317,7 @@ class VectorStore:
                         for chunk, vector in zip(chunks, vectors, strict=True)
                     ],
                 )
+            conn.execute(_BUMP_CORPUS_VERSION)
         return len(chunks)
 
     @_serialized
@@ -415,11 +431,30 @@ class VectorStore:
         return [Chunk(*row) for row in rows], tuple(signature)
 
     @_serialized
+    def corpus_fingerprint(self) -> tuple[int, int, int]:
+        """Cheap change marker for the whole corpus: no chunk rows are read.
+
+        Returns ``(version, document_count, total_chunk_count)``. ``version``
+        is bumped by every ``upsert_document``/``delete_document`` in the same
+        transaction as the write; the document counts are a second guard
+        against a writer that bypassed this class.
+        """
+        conn = self._connection()
+        with conn.transaction():
+            row = conn.execute(
+                "SELECT (SELECT version FROM corpus_version WHERE id = 1), "
+                "count(*), coalesce(sum(chunk_count), 0) FROM documents"
+            ).fetchone()
+        version, documents, chunks = row
+        return (int(version or 0), int(documents), int(chunks))
+
+    @_serialized
     def delete_document(self, doc_id: str) -> None:
         conn = self._connection()
         with conn.transaction():
             conn.execute("DELETE FROM chunks WHERE doc_id = %s", (doc_id,))
             conn.execute("DELETE FROM documents WHERE doc_id = %s", (doc_id,))
+            conn.execute(_BUMP_CORPUS_VERSION)
 
     @_serialized
     def check_ready(self) -> bool:

@@ -69,6 +69,15 @@ def _document_signature(store, doc_ids):
     ))
 
 
+def _corpus_fingerprint(store, doc_ids=None):
+    """The store's cheap corpus change marker (scoped to ``doc_ids``), or None."""
+    fingerprint = getattr(store, "corpus_fingerprint", None)
+    if not callable(fingerprint):
+        return None
+    scope = None if doc_ids is None else tuple(sorted(set(doc_ids)))
+    return (scope, fingerprint())
+
+
 @dataclass
 class BM25Index:
     """Lexical index over a fixed chunk set, backed by ``rank_bm25``.
@@ -84,6 +93,7 @@ class BM25Index:
     tokenized_corpus: list[list[str]]
     bm25: BM25Okapi | _EmptyBM25
     _store_signature: tuple[tuple[str, int], ...] | None = None
+    _corpus_fingerprint: object | None = None
     _lock: object = field(default_factory=RLock, init=False, repr=False, compare=False)
 
     @classmethod
@@ -102,6 +112,10 @@ class BM25Index:
         cls, store, doc_ids: list[str] | None = None
     ) -> BM25Index:
         """Build an index snapshot from a store and remember its doc signature."""
+        # Read the fingerprint BEFORE the snapshot: a write committed between
+        # the two leaves a stale (older) fingerprint, which only causes one
+        # extra rebuild later, never a missed change.
+        fingerprint = _corpus_fingerprint(store, doc_ids)
         if hasattr(store, "bm25_snapshot"):
             chunks, signature = store.bm25_snapshot(doc_ids)
         else:
@@ -110,30 +124,43 @@ class BM25Index:
             signature = _document_signature(store, doc_ids)
         index = cls.build(chunks)
         index._store_signature = signature
+        index._corpus_fingerprint = fingerprint
         return index
 
     @_serialized
     def refresh_from_store(
         self, store, doc_ids: list[str] | None = None
     ) -> BM25Index:
-        """Rebuild and replace this index if the selected document set changed."""
+        """Rebuild and replace this index if the selected document set changed.
+
+        Stores that expose ``corpus_fingerprint`` are checked with that one
+        cheap query and the chunks are only re-read when it changed; others
+        fall back to comparing a full snapshot.
+        """
+        fingerprint = _corpus_fingerprint(store, doc_ids)
+        if fingerprint is not None and fingerprint == self._corpus_fingerprint:
+            return self
         if hasattr(store, "bm25_snapshot"):
             chunks, signature = store.bm25_snapshot(doc_ids)
             # Counts alone cannot detect a same-size re-upsert. Compare content too.
             if signature == self._store_signature and chunks == self.chunks:
+                self._corpus_fingerprint = fingerprint
                 return self
             replacement = type(self).build(chunks)
             replacement._store_signature = signature
         else:
             signature = _document_signature(store, doc_ids)
             if signature == self._store_signature:
+                self._corpus_fingerprint = fingerprint
                 return self
-            replacement = type(self).from_store(store, doc_ids)
+            replacement = type(self).build(store.all_chunks(doc_ids))
+            replacement._store_signature = signature
         self.chunks = replacement.chunks
         self.chunk_ids = replacement.chunk_ids
         self.tokenized_corpus = replacement.tokenized_corpus
         self.bm25 = replacement.bm25
         self._store_signature = replacement._store_signature
+        self._corpus_fingerprint = fingerprint
         return self
 
     @_serialized

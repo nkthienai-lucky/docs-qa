@@ -173,7 +173,11 @@ def test_commit_failure_discards_connection_without_replaying_write():
     store = make_store(conn)
     with pytest.raises(psycopg.OperationalError, match="commit outcome unknown"):
         store.delete_document("a")
-    assert len(conn.commands) == 2
+    # One delete transaction (chunks, document, corpus version bump), never replayed.
+    statements = [sql for sql, _ in conn.commands]
+    assert len(statements) == 3
+    assert sum("DELETE FROM documents" in sql for sql in statements) == 1
+    assert "corpus_version" in statements[-1]
     assert conn.closed
     assert store._conn is None
 

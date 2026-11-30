@@ -165,14 +165,16 @@ def test_report_keeps_dev_and_held_out_metrics_and_comparisons_separate():
     ] == pytest.approx(0.7)
     assert report.metrics["v1"]["primary"]["faithfulness"] == pytest.approx(0.6)
     assert report.metrics["v2a"]["primary"]["faithfulness"] == pytest.approx(0.7)
-    assert (
-        report.comparisons_by_split["dev"]["v2a-v1"]["faithfulness"]["verdict"]
-        == "inconclusive"
-    )
-    assert (
-        report.comparisons_by_split["held_out"]["v2a-v1"]["faithfulness"]["verdict"]
-        == "inconclusive"
-    )
+    # One judge: the pairwise verdict is that judge's own, marked single-judge.
+    for split in ("dev", "held_out"):
+        pairwise = report.comparisons_by_split[split]["v2a-v1"]["faithfulness"]
+        assert pairwise["basis"] == "single_judge"
+        assert pairwise["judge"] == "primary"
+        assert pairwise["verdict"] == pairwise["judges"]["primary"]["verdict"]
+        assert pairwise["verdict"] == "better"
+    # Headline thresholds describe the runtime default configuration (v2a).
+    assert report.thresholds_config == "v2a"
+    assert report.thresholds == report.thresholds_by_config["v2a"]
     assert report.thresholds["faithfulness"] is False
     assert report.category_counts["dev"]["v1"]["fact"] == 4
     assert report.category_counts["held_out"]["v2a"]["fact"] == 4
@@ -354,3 +356,77 @@ def test_final_rerun_report_names_v2a_as_default_and_keeps_caveat():
     assert "Default configuration: `v1`" not in text
     assert "v2b_norerank" in text
     assert "post-interruption rerun" in text
+
+
+def _two_config_results(split="held_out", n=20):
+    results = []
+    for index in range(n):
+        base = sample(f"q{index}", "fact", split, False, 1)
+        results.extend((base, SampleResult(**{**base.__dict__, "config": "v2a"})))
+    return results
+
+
+def test_headline_thresholds_use_runtime_default_config_not_v1():
+    results = _two_config_results()
+    # v1 clears the 0.8 faithfulness marker, v2a (runtime default) does not.
+    scores = {
+        "primary": [
+            score
+            for _ in range(20)
+            for score in (SampleScores(1.0, 0.8, 0.8, 1.0), SampleScores(0.5, 0.8, 0.8, 0.5))
+        ]
+    }
+    report = build_report(
+        [], results, "primary", scores=scores, configs={"v1": "v1", "v2a": "v2a"}
+    )
+    assert report.thresholds_by_config["v1"]["faithfulness"] is True
+    assert report.thresholds_by_config["v2a"]["faithfulness"] is False
+    assert report.thresholds_config == "v2a"
+    assert report.thresholds["faithfulness"] is False
+
+
+def test_headline_thresholds_fall_back_to_v1_without_runtime_default():
+    results = [sample(str(i), "fact", "held_out", False, 1) for i in range(20)]
+    scores = {"primary": [SampleScores(1.0, 0.8, 0.8, 1.0) for _ in results]}
+    report = build_report([], results, "primary", scores=scores)
+    assert report.thresholds_config == "v1"
+
+
+def test_runtime_default_config_matches_api_default():
+    from docsqa.api import AskRequest
+    from docsqa.eval.report import RUNTIME_DEFAULT_CONFIG
+
+    assert AskRequest(question="q").config == RUNTIME_DEFAULT_CONFIG
+
+
+def test_two_judges_report_agreement_basis():
+    results = _two_config_results(split="dev")
+    improved = [
+        score
+        for _ in range(20)
+        for score in (SampleScores(0.7, 0.7, 0.7, 0.7), SampleScores(0.8, 0.7, 0.7, 0.7))
+    ]
+    report = build_report(
+        results,
+        [],
+        "a",
+        scores={"a": improved, "b": list(improved)},
+        configs={"v1": "v1", "v2a": "v2a"},
+    )
+    pairwise = report.comparisons["v2a-v1"]["faithfulness"]
+    assert pairwise["basis"] == "judge_agreement"
+    assert pairwise["verdict"] == "better"
+    assert "judge" not in pairwise
+
+
+def test_report_markdown_names_threshold_config_and_single_judge_basis(tmp_path: Path):
+    results = _two_config_results()
+    scores = {"primary": [SampleScores(0.9, 0.8, 0.8, 0.9) for _ in results]}
+    report = build_report(
+        [], results, "primary", scores=scores, configs={"v1": "v1", "v2a": "v2a"}
+    )
+    write_report(report, tmp_path)
+    text = (tmp_path / "report.md").read_text(encoding="utf-8")
+    assert "## Headline thresholds" in text
+    assert "Configuration: `v2a`" in text
+    assert "single_judge" in text

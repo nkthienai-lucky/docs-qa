@@ -68,8 +68,9 @@ class Settings(BaseSettings):
     reranker_device: str = "cpu"
     reranker_batch_size: int | None = None
     generation_k: int = 5
-    # 8192 fits five full 512-word passages plus the answer reserve (prompt
-    # budget 4936); 4096 rejected normal asks with PromptBudgetError.
+    # 8192 leaves a 7936-token prompt budget (NUM_CTX - GENERATOR_NUM_PREDICT),
+    # which fits five full 512-word passages under the chars/3 token estimate;
+    # 4096 (budget 3840) rejects five full passages with PromptBudgetError.
     num_ctx: int = 8192
     generator_num_predict: int = 256
 

@@ -31,6 +31,7 @@ def _drop_tables() -> None:
         conn.execute("DROP TABLE IF EXISTS chunks CASCADE")
         conn.execute("DROP TABLE IF EXISTS documents CASCADE")
         conn.execute("DROP TABLE IF EXISTS index_meta CASCADE")
+        conn.execute("DROP TABLE IF EXISTS corpus_version CASCADE")
 
 
 @pytest.fixture()
@@ -206,3 +207,55 @@ def test_check_ready_uses_dedicated_connection(monkeypatch):
     assert store.check_ready() is True
     assert len(calls) == 1
     assert store._conn is None  # does not touch the shared request connection
+
+
+def test_corpus_fingerprint_changes_on_every_write(store: VectorStore) -> None:
+    initial = store.corpus_fingerprint()
+    chunks = [_chunk("doc1", i, f"text {i}") for i in range(2)]
+    vectors = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+
+    store.upsert_document("doc1", "a.pdf", chunks, vectors)
+    after_ingest = store.corpus_fingerprint()
+    assert after_ingest != initial
+    assert store.corpus_fingerprint() == after_ingest  # reads do not bump
+
+    # Same-size re-upsert with different text keeps the counts but bumps.
+    replaced = [_chunk("doc1", i, f"other {i}") for i in range(2)]
+    store.upsert_document("doc1", "a.pdf", replaced, vectors)
+    after_replace = store.corpus_fingerprint()
+    assert after_replace[1:] == after_ingest[1:]
+    assert after_replace != after_ingest
+
+    store.delete_document("doc1")
+    assert store.corpus_fingerprint() not in (after_replace, after_ingest)
+
+    store.ensure_schema()  # re-running DDL keeps the version
+    assert store.corpus_fingerprint()[0] == after_replace[0] + 1
+
+
+def test_bm25_refresh_tracks_store_ingest_and_delete(store: VectorStore) -> None:
+    from docsqa.bm25 import BM25Index
+
+    vectors = [[1.0, 0.0, 0.0]]
+    store.upsert_document("doc1", "a.pdf", [_chunk("doc1", 0, "alpha needle")], vectors)
+    index = BM25Index.from_store(store)
+    calls = []
+    original = store.bm25_snapshot
+
+    def counted(doc_ids=None):
+        calls.append(doc_ids)
+        return original(doc_ids)
+
+    store.bm25_snapshot = counted
+    index.refresh_from_store(store)
+    index.refresh_from_store(store)
+    assert calls == []
+
+    store.upsert_document("doc2", "b.pdf", [_chunk("doc2", 0, "beta needle")], vectors)
+    index.refresh_from_store(store)
+    assert set(index.chunk_ids) == {"doc1:0", "doc2:0"}
+
+    store.delete_document("doc1")
+    index.refresh_from_store(store)
+    assert index.chunk_ids == ["doc2:0"]
+    assert len(calls) == 2

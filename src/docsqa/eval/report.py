@@ -13,6 +13,12 @@ from .runlog import assert_no_secrets, build_metadata
 from .runner import SampleResult
 from .stats import paired_bootstrap_ci, spearman, verdict
 
+# The configuration the runtime serves by default (``AskRequest.config`` in
+# api.py). Headline thresholds describe this configuration, not the v1
+# baseline; the eval package must not import the web app, so it is mirrored
+# here and pinned by a test.
+RUNTIME_DEFAULT_CONFIG = "v2a"
+
 
 @dataclass(frozen=True)
 class Report:
@@ -36,6 +42,8 @@ class Report:
     label: str
     per_question: list[dict[str, Any]]
     metadata: dict[str, Any]
+    # Which configuration ``thresholds`` describes.
+    thresholds_config: str | None = None
 
 
 def _mean(values: list[float]) -> float | None:
@@ -130,6 +138,28 @@ def _comparison(
         "ci": [lower, upper],
         "verdict": verdict(lower, upper),
     }
+
+
+def _shared_verdict(per_judge: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Combine per-judge verdicts into the pairwise headline verdict.
+
+    With two or more judges, ``better``/``worse`` requires every judge to
+    agree, else ``inconclusive``. With a single judge there is nothing to
+    agree with, so that judge's own verdict is reported and marked
+    ``basis: single_judge`` instead of being forced to ``inconclusive``.
+    """
+    if len(per_judge) == 1:
+        (judge, result), = per_judge.items()
+        return {"verdict": result["verdict"], "basis": "single_judge", "judge": judge}
+    verdicts = [item["verdict"] for item in per_judge.values()]
+    shared = (
+        verdicts[0]
+        if len(verdicts) >= 2
+        and verdicts[0] in {"better", "worse"}
+        and all(value == verdicts[0] for value in verdicts)
+        else "inconclusive"
+    )
+    return {"verdict": shared, "basis": "judge_agreement"}
 
 
 def _retrieval_comparison(
@@ -276,17 +306,9 @@ def build_report(
                         )
                         for judge in grouped[candidate]
                     }
-                    verdicts = [item["verdict"] for item in per_judge.values()]
-                    shared_verdict = (
-                        verdicts[0]
-                        if len(verdicts) == 2
-                        and verdicts[0] in {"better", "worse"}
-                        and all(value == verdicts[0] for value in verdicts)
-                        else "inconclusive"
-                    )
                     split_comparisons[comparison_name][field] = {
                         "judges": per_judge,
-                        "verdict": shared_verdict,
+                        **_shared_verdict(per_judge),
                     }
             split_retrieval_comparisons[comparison_name] = {}
             for field in retrieval_fields:
@@ -437,8 +459,19 @@ def build_report(
                 thresholds_by_config[config_name][key] = lower > 0
             else:
                 thresholds_by_config[config_name][key] = None
-    thresholds = thresholds_by_config.get(
-        "v1", next(iter(thresholds_by_config.values()), {})
+    # Headline thresholds describe the configuration the runtime serves by
+    # default; v1 (then the first configuration) is only a fallback for runs
+    # that did not evaluate it. ``thresholds_by_config`` keeps every config.
+    thresholds_config = next(
+        (
+            name
+            for name in (RUNTIME_DEFAULT_CONFIG, "v1")
+            if name in thresholds_by_config
+        ),
+        next(iter(thresholds_by_config), None),
+    )
+    thresholds = (
+        thresholds_by_config[thresholds_config] if thresholds_config is not None else {}
     )
 
     derived_default = "v1"
@@ -526,6 +559,7 @@ def build_report(
         repeat_variance=repeat_variance,
         thresholds=thresholds,
         thresholds_by_config=thresholds_by_config,
+        thresholds_config=thresholds_config,
         default_config=default_config,
         label=label,
         per_question=per_question,
@@ -570,6 +604,18 @@ def write_report(
         "# Docs QA evaluation\n\n"
         f"Label: **{report.label}**\n\n"
         f"Default configuration: `{report.default_config}`\n\n"
+        "## Headline thresholds\n\n"
+        f"Configuration: `{report.thresholds_config}` (runtime default "
+        f"`{RUNTIME_DEFAULT_CONFIG}`; all configurations are under "
+        "`thresholds_by_config`). A threshold is met only when the held-out "
+        "95% CI lower bound clears the marker (faithfulness 0.8, context "
+        "recall 0.7).\n\n"
+        "```json\n"
+        + json.dumps(report.thresholds, indent=2, sort_keys=True)
+        + "\n```\n\n"
+        "Pairwise verdicts: `basis: judge_agreement` needs every judge to agree; "
+        "`basis: single_judge` is that one judge's verdict, not a cross-judge "
+        "agreement.\n\n"
         "## Metrics by split and configuration\n\n"
         "```json\n"
         + json.dumps(

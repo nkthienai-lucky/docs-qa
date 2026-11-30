@@ -39,15 +39,22 @@ def render_answer(answer: str) -> str:
 
 
 def render_citation(citation: Citation) -> str:
-    """Render citation metadata and excerpt as plain text."""
+    """Render citation metadata and its source passage as plain text.
+
+    The opened citation shows the full cited chunk (``text``); responses from
+    an older API without it fall back to the short excerpt.
+    """
     section = citation.section if citation.section else "(no section)"
-    return (
+    header = (
         f"Source: {citation.source}\n"
         f"Pages: {citation.page_start}-{citation.page_end}\n"
         f"Section: {section}\n"
         f"Chunk ID: {citation.chunk_id}\n"
-        f"Excerpt: {citation.excerpt}"
     )
+    full_text = getattr(citation, "text", "")
+    if full_text:
+        return header + f"Passage:\n{full_text}"
+    return header + f"Excerpt: {citation.excerpt}"
 
 
 def _citation_label(index: int, citation: Citation) -> str:
@@ -534,7 +541,7 @@ def build_ui(api_base: str, client: object | None = None) -> gr.Blocks:
             interactive=True,
         )
         citation_detail = gr.Textbox(
-            label="Selected source excerpt",
+            label="Selected source passage",
             value="Select a source to inspect its excerpt.",
             lines=12,
             interactive=False,
