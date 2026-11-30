@@ -157,6 +157,9 @@ def test_citations_resolve_to_retrieved_chunks_and_excerpts() -> None:
     assert len(second.excerpt) <= 200
     assert normalized.startswith(second.excerpt)
     assert normalized[len(second.excerpt) : len(second.excerpt) + 1] == " "
+    # The opened citation carries the full cited passage, not only the excerpt.
+    assert second.text == normalized
+    assert first.text == "second chunk text about grammar"
     # The generator saw exactly the 5 final hits and the normalized question.
     messages = generator.calls[0]
     user = messages[-1]["content"]
@@ -555,3 +558,13 @@ def test_zero_top_and_second_scores_do_not_retry() -> None:
     assert response.retrieval.candidates == ["doc:0", "doc:1"]
     assert response.retrieval.scores == [0.0, 0.0]
     assert len(generator.calls) == 1
+
+
+def test_citation_text_is_bounded() -> None:
+    from docsqa.pipeline import CITATION_TEXT_MAX, citation_text
+
+    assert citation_text("a  b") == "a b"
+    long = "x" * (CITATION_TEXT_MAX + 500)
+    bounded = citation_text(long)
+    assert len(bounded) <= CITATION_TEXT_MAX + 2
+    assert bounded.startswith("x" * CITATION_TEXT_MAX)

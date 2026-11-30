@@ -9,6 +9,10 @@ from .retrieval import Retriever
 from .store import Hit
 
 _EXCERPT_MAX = 200
+# Hard cap on the full passage a citation carries. Chunks are already bounded
+# (512 whitespace tokens, CHUNK_SIZE in api.py), so this only guards against a
+# pathological single "token"; five citations stay well under ~100 KB.
+CITATION_TEXT_MAX = 16_000
 # Conservative token estimate for the prompt guard. The generator's tokenizer
 # is not available locally (Ollama/API), so count characters: BPE tokenizers
 # average roughly 3.5-4.5 characters per token on English and Vietnamese, so
@@ -50,6 +54,14 @@ def estimate_prompt_tokens(messages: list[dict[str, str]]) -> int:
     )
 
 
+def citation_text(text: str, max_chars: int = CITATION_TEXT_MAX) -> str:
+    """The full normalized chunk text for the citation inspector, size-bounded."""
+    normalized = normalize_text(text)
+    if len(normalized) <= max_chars:
+        return normalized
+    return normalized[:max_chars] + " …"
+
+
 @dataclass(frozen=True)
 class Citation:
     source: str
@@ -59,6 +71,9 @@ class Citation:
     chunk_id: str
     excerpt: str
     context_index: int = 1
+    # Full source passage (the cited chunk), shown when a citation is opened;
+    # ``excerpt`` stays the short preview. Empty for older API responses.
+    text: str = ""
 
 
 @dataclass(frozen=True)
@@ -85,6 +100,7 @@ def _citation(hit, context_index: int = 1) -> Citation:
         chunk_id=hit.chunk.chunk_id,
         excerpt=make_excerpt(hit.chunk.text),
         context_index=context_index,
+        text=citation_text(hit.chunk.text),
     )
 
 

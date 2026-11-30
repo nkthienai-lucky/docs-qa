@@ -61,6 +61,51 @@ def test_render_citation_escapes_html_and_markdown_images() -> None:
     assert "c<&1" in rendered
 
 
+def test_render_citation_shows_full_passage_when_opened() -> None:
+    full = " ".join(f"word{index}" for index in range(120))
+    citation = Citation(
+        source="book.pdf",
+        page_start=5,
+        page_end=6,
+        section="Unit 1",
+        chunk_id="book:2",
+        excerpt=full[:50],
+        text=full,
+    )
+
+    rendered = render_citation(citation)
+
+    assert full in rendered
+    assert "Passage:" in rendered
+
+
+def test_render_citation_falls_back_to_excerpt_for_older_api() -> None:
+    from docsqa.ui import _answer_response
+
+    response = _answer_response(
+        {
+            "answer": "A [1]",
+            "abstained": False,
+            "citations": [
+                {
+                    "source": "book.pdf",
+                    "page_start": 1,
+                    "page_end": 1,
+                    "section": None,
+                    "chunk_id": "book:0",
+                    "excerpt": "Short preview",
+                    "context_index": 1,
+                }
+            ],
+            "retrieval": {"configuration": "v2a", "candidates": [], "scores": []},
+        }
+    )
+
+    rendered = render_citation(response.citations[0])
+
+    assert "Excerpt: Short preview" in rendered
+
+
 def test_render_citation_handles_missing_section() -> None:
     citation = Citation(
         source="book.pdf",
