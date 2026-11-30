@@ -290,3 +290,36 @@ def test_hybrid_nfd_query_behaves_like_nfc() -> None:
 
     assert [h.chunk.chunk_id for h in nfc_hits] == [h.chunk.chunk_id for h in nfd_hits]
     assert [h.score for h in nfc_hits] == [h.score for h in nfd_hits]
+
+
+def test_hybrid_does_not_reread_corpus_on_every_query() -> None:
+    chunks = [_chunk(i, f"needle text {i}") for i in range(3)]
+
+    class VersionedStore(FakeStore):
+        def __init__(self, chunks):
+            super().__init__(chunks)
+            self.version = 0
+            self.snapshot_calls = 0
+
+        def corpus_fingerprint(self):
+            return (self.version, 1, len(self.chunks))
+
+        def bm25_snapshot(self, doc_ids=None):
+            self.snapshot_calls += 1
+            return list(self.chunks), (("docA", len(self.chunks)),)
+
+    store = VersionedStore(chunks)
+    bm25 = BM25Index.from_store(store)
+    hybrid = HybridRetriever(
+        FakeVectorRetriever({}), bm25, store, reranker=None, candidates=10, top_k=3
+    )
+
+    for _ in range(4):
+        assert hybrid.retrieve("needle")
+    assert store.snapshot_calls == 1
+
+    store.chunks = [*chunks, _chunk(3, "freshword")]
+    store.version += 1
+    hits = hybrid.retrieve("freshword")
+    assert store.snapshot_calls == 2
+    assert hits[0].chunk.chunk_id == "docA:3"

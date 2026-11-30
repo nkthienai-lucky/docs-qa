@@ -22,6 +22,8 @@ Question -> dense vector retrieval ---------------------------------------------
 Evaluation package (separate from API/UI): frozen questions -> config runner -> retrieval/Ragas metrics -> reports
 ```
 
+The BM25 index (V2b) is held in memory and refreshed only when the corpus changes: every ingest or delete bumps a `corpus_version` row in the same transaction (created by `ensure_schema`), and each V2b query compares that version plus the document/chunk counts with one small query instead of re-reading all chunks.
+
 ## Local setup
 
 Requirements: Python 3.12, `uv`, Docker with the pgvector image, and Ollama. The default DB is `roadmap_pg` on localhost with database `docsqa`; integration tests use `docsqa_test`. Ensure Postgres and Ollama are bound to `127.0.0.1` and are not exposed to an untrusted network.
