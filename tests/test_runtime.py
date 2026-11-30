@@ -23,6 +23,7 @@ def cloud_values():
         "runtime_embedding_provider": "openai_compatible",
         "runtime_rerank_provider": "api",
         "runtime_upload_dir": "/var/data/uploads",
+        "database_url": "postgresql://docsqa:pw@db:5432/docsqa",
     }
     for side in ("chat", "embedding", "rerank"):
         values.update(
@@ -285,3 +286,13 @@ def test_cloudflare_selector_requires_credentials_and_builds_adapter(monkeypatch
     bad = Settings(_env_file=None, **(values | {"runtime_rerank_base_url": None}))
     with pytest.raises(RuntimeConfigurationError):
         validate_runtime_profile(bad)
+
+
+def test_cloud_profile_requires_explicit_database_url():
+    from docsqa.runtime import RuntimeConfigurationError, validate_runtime_profile
+
+    values = cloud_values()
+    validate_runtime_profile(Settings(_env_file=None, **values))
+    values.pop("database_url")  # falls back to the local development database
+    with pytest.raises(RuntimeConfigurationError, match="DATABASE_URL"):
+        validate_runtime_profile(Settings(_env_file=None, **values))

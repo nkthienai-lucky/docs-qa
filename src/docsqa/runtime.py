@@ -57,6 +57,10 @@ def validate_runtime_profile(settings: Settings) -> None:
         "cloudflare",
     ):
         raise RuntimeConfigurationError("cloud requires three API providers")
+    if cloud and settings.database_url == Settings.model_fields["database_url"].default:
+        # An unset (or empty) DATABASE_URL silently falls back to the local development
+        # database; a cloud deployment must name its database explicitly.
+        raise RuntimeConfigurationError("cloud requires an explicit DATABASE_URL")
     for side, selected in zip(("chat", "embedding", "rerank"), selectors):
         if selected not in {"openai_compatible", "api", "cloudflare"}:
             continue
