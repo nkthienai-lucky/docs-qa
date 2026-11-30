@@ -57,7 +57,10 @@ def _item_blocks(item: Any) -> list[tuple[str, int | None, str | None]]:
             if full[span.start : span.end].strip()
         ]
     if "table" in label:
-        return [(text, page if page is not None else pages[0], heading) for text, page in entries]
+        # A cell without its own provenance inherits the table's first page, or
+        # the first cell page when the table item itself carries none.
+        fallback = pages[0] if pages else next(p for _, p in entries if p is not None)
+        return [(text, page if page is not None else fallback, heading) for text, page in entries]
     return [(text, pages[0], heading) for text in texts]
 
 

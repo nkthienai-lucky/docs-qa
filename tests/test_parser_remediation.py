@@ -145,3 +145,20 @@ def test_oversized_single_model_token_is_rejected_instead_of_emitted() -> None:
     )
 
     assert chunks == []
+
+
+def test_table_without_item_provenance_falls_back_to_cell_page() -> None:
+    table = Item(
+        label="table",
+        prov=[],
+        data=SimpleNamespace(
+            table_cells=[
+                Cell("First", 0, 0, [Prov(5)]),
+                Cell("Second", 0, 1),
+            ]
+        ),
+    )
+
+    blocks = _blocks_from_items([table])
+
+    assert [(block[0], block[1]) for block in blocks] == [("First", 5), ("Second", 5)]
