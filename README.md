@@ -51,7 +51,7 @@ The API can be started with `uv run python -c 'from docsqa.api import serve; ser
 
 ## Citation and safety contract
 
-Answers must be grounded in retrieved context and cite `[N]` markers that resolve to source, PDF page range, section, chunk ID, and a plain-text excerpt. If retrieval is empty or evidence is insufficient, the system abstains with the fixed Vietnamese sentence. Retrieved document text is treated as untrusted data, not instructions. Uploaded filenames are display metadata only; bytes are stored under a content-derived ID with upload size/type limits.
+Answers must be grounded in retrieved context and cite `[N]` markers that resolve to source, PDF page range, section, chunk ID, and a plain-text excerpt. If retrieval is empty or evidence is insufficient, the system abstains with the fixed Vietnamese sentence. Retrieved document text is treated as untrusted data, not instructions. Uploaded filenames are display metadata only; bytes are stored under a content-derived ID with upload size/type limits. The 30 MB cap (`DEFAULT_MAX_BYTES`) is also enforced at the HTTP layer: `POST /documents` with a `Content-Length` above 30 MB plus 64 KiB of multipart overhead gets 413 before the body is read, and a body streamed without `Content-Length` is aborted with 413 once it passes that size.
 
 ## Corpus and limitations
 

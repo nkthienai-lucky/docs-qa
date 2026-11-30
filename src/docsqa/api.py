@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hmac
 import ipaddress
+import json
 import os
 import re
 import threading
@@ -35,6 +36,9 @@ from .uploads import (
 
 HOST = "127.0.0.1"
 MAX_UPLOAD_BYTES = DEFAULT_MAX_BYTES
+# Multipart framing around the PDF (boundaries, part headers, filename).
+MULTIPART_OVERHEAD_BYTES = 64 * 1024
+UPLOAD_PATH = "/documents"
 MAX_QUESTION_LENGTH = 8000
 MAX_DOC_IDS = 100
 # Frozen V1 ingestion settings (docs/corpus.md): 512-token chunks with 64
@@ -148,6 +152,107 @@ class RuntimeGate:
                 self._condition.notify_all()
 
 
+class _BodyTooLarge(Exception):
+    """Raised from ``receive`` once a streamed upload body passes the limit."""
+
+
+class UploadSizeLimitMiddleware:
+    """Reject oversized ``POST /documents`` bodies before they are buffered.
+
+    The handler's ``validate_upload`` stays the exact per-file check; this
+    ASGI layer stops a client from making the server spool an arbitrarily
+    large multipart body first. A declared ``Content-Length`` above the
+    limit is answered with 413 without reading the body; a body without one
+    (chunked) is counted as it streams and aborted with 413 once it passes
+    the limit. ``max_bytes`` is a callable so the module-level
+    ``MAX_UPLOAD_BYTES`` setting stays the single source of truth.
+    """
+
+    def __init__(self, app, max_bytes, overhead: int = MULTIPART_OVERHEAD_BYTES) -> None:
+        self.app = app
+        self.max_bytes = max_bytes
+        self.overhead = overhead
+
+    async def __call__(self, scope, receive, send):
+        if (
+            scope["type"] != "http"
+            or scope.get("method") != "POST"
+            or scope.get("path", "").rstrip("/") != UPLOAD_PATH
+        ):
+            await self.app(scope, receive, send)
+            return
+        limit = int(self.max_bytes()) + self.overhead
+        declared = None
+        for name, value in scope.get("headers", []):
+            if name.lower() == b"content-length":
+                try:
+                    declared = int(value)
+                except ValueError:
+                    await self._reject(send, 400, "invalid Content-Length")
+                    return
+                if declared < 0:
+                    await self._reject(send, 400, "invalid Content-Length")
+                    return
+        if declared is not None and declared > limit:
+            await self._reject(send, 413, self._detail())
+            return
+
+        received = 0
+        exceeded = False
+        response_started = False
+
+        async def limited_receive():
+            nonlocal received, exceeded
+            if exceeded:
+                return {"type": "http.disconnect"}
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > limit:
+                    exceeded = True
+                    raise _BodyTooLarge
+            return message
+
+        async def guarded_send(message):
+            nonlocal response_started
+            if exceeded:
+                # The app's own error response for the aborted body is
+                # replaced by the 413 below.
+                return
+            if message["type"] == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, limited_receive, guarded_send)
+        except _BodyTooLarge:
+            pass
+        except Exception:
+            if not exceeded:
+                raise
+        if exceeded and not response_started:
+            await self._reject(send, 413, self._detail())
+
+    def _detail(self) -> str:
+        return f"upload exceeds the {int(self.max_bytes())}-byte limit"
+
+    @staticmethod
+    async def _reject(send, status: int, detail: str) -> None:
+        body = json.dumps({"detail": detail}).encode("utf-8")
+        await send(
+            {
+                "type": "http.response.start",
+                "status": status,
+                "headers": [
+                    (b"content-type", b"application/json"),
+                    (b"content-length", str(len(body)).encode("ascii")),
+                    (b"connection", b"close"),
+                ],
+            }
+        )
+        await send({"type": "http.response.body", "body": body})
+
+
 def _timing_ms(result: IngestResult) -> dict[str, float]:
     # Duck-typed ingest results may omit timing or supply a plain mapping.
     timing = getattr(result, "timing", None)
@@ -179,6 +284,7 @@ def create_app(
                     app.state.store.close()
 
     app = FastAPI(title="docs-qa", lifespan=lifespan)
+    app.add_middleware(UploadSizeLimitMiddleware, max_bytes=lambda: MAX_UPLOAD_BYTES)
     app.state.pipeline = pipeline
     app.state.store = store
     app.state.owns_store = False
