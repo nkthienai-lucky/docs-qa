@@ -80,3 +80,37 @@ def test_empty_env_does_not_weaken_validation(monkeypatch) -> None:
     monkeypatch.setenv("NUM_CTX", "abc")
     with pytest.raises(ValueError):
         Settings(_env_file=None)
+
+
+def test_empty_query_instruction_env_disables_wrapper(monkeypatch) -> None:
+    monkeypatch.setenv("RUNTIME_EMBEDDING_QUERY_INSTRUCTION", "")
+    assert Settings(_env_file=None).runtime_embedding_query_instruction == ""
+
+
+def test_empty_query_instruction_in_env_file_disables_wrapper(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.delenv("RUNTIME_EMBEDDING_QUERY_INSTRUCTION", raising=False)
+    env = tmp_path / ".env"
+    env.write_text("RUNTIME_EMBEDDING_QUERY_INSTRUCTION=\nNUM_CTX=\n")
+    settings = Settings(_env_file=env)
+    assert settings.runtime_embedding_query_instruction == ""
+    assert settings.num_ctx == 8192
+
+
+def test_query_instruction_precedence_env_over_file(tmp_path: Path, monkeypatch) -> None:
+    env = tmp_path / ".env"
+    env.write_text("RUNTIME_EMBEDDING_QUERY_INSTRUCTION=from file\n")
+    monkeypatch.setenv("RUNTIME_EMBEDDING_QUERY_INSTRUCTION", "from env")
+    assert Settings(_env_file=env).runtime_embedding_query_instruction == "from env"
+    monkeypatch.delenv("RUNTIME_EMBEDDING_QUERY_INSTRUCTION")
+    assert Settings(_env_file=env).runtime_embedding_query_instruction == "from file"
+    assert (
+        Settings(_env_file=None).runtime_embedding_query_instruction
+        == "Given a web search query, retrieve relevant passages"
+    )
+    assert (
+        Settings(_env_file=env, runtime_embedding_query_instruction="init")
+        .runtime_embedding_query_instruction
+        == "init"
+    )

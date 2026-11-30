@@ -497,6 +497,21 @@ def test_retry_that_abstains_returns_abstention_with_original_snapshot() -> None
     assert len(generator.calls) == 2
 
 
+def test_retry_abstention_with_stray_marker_stays_abstained() -> None:
+    first, second = _chunk(0, "Strong evidence"), _chunk(1, "Weak evidence")
+    generator = ScriptedGenerator([ABSTAIN, ABSTAIN.rstrip(".") + " [1]."])
+    pipeline = Pipeline({"v1": object()}, generator, final_k=5)
+
+    response = pipeline.ask(
+        "question", config="v1", hits=[Hit(first, 1.0), Hit(second, 0.05)]
+    )
+
+    assert response.abstained is True
+    assert response.answer == ABSTAIN
+    assert response.citations == []
+    assert len(generator.calls) == 2
+
+
 def test_single_generation_hit_does_not_retry_abstention() -> None:
     generator = ScriptedGenerator([ABSTAIN, "Should never be used [1]."])
     pipeline = Pipeline({"v1": object()}, generator, final_k=5, generation_k=1)
