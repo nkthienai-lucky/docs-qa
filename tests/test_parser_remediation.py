@@ -4,6 +4,10 @@ import multiprocessing as mp
 import time
 from types import SimpleNamespace
 
+import httpx
+import pytest
+
+from docsqa import parse
 from docsqa.chunking import Block, chunk_blocks
 from docsqa.parse import _blocks_from_items, _collect_worker_result
 
@@ -162,3 +166,76 @@ def test_table_without_item_provenance_falls_back_to_cell_page() -> None:
     blocks = _blocks_from_items([table])
 
     assert [(block[0], block[1]) for block in blocks] == [("First", 5), ("Second", 5)]
+
+
+class _ListQueue:
+    def __init__(self) -> None:
+        self.items: list = []
+
+    def put(self, item) -> None:
+        self.items.append(item)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        IndexError("list index out of range"),
+        KeyError("missing"),
+        httpx.ConnectError("model download failed"),
+        httpx.InvalidURL("bad url"),
+    ],
+)
+def test_worker_reports_docling_and_download_errors(monkeypatch, error) -> None:
+    def explode(path_str):
+        raise error
+
+    monkeypatch.setattr(parse, "_convert_to_blocks", explode)
+    queue = _ListQueue()
+
+    parse._parse_worker("/tmp/x.pdf", queue)
+
+    assert len(queue.items) == 1
+    status, detail = queue.items[0]
+    assert status == "error"
+    assert detail.startswith(type(error).__name__ + ":")
+
+
+def test_worker_reports_success_payload(monkeypatch) -> None:
+    monkeypatch.setattr(
+        parse, "_convert_to_blocks", lambda path_str: ([("text", 1, None)], 1)
+    )
+    queue = _ListQueue()
+
+    parse._parse_worker("/tmp/x.pdf", queue)
+
+    assert queue.items == [("ok", [("text", 1, None)], 1)]
+
+
+def _sleep_forever(queue) -> None:
+    time.sleep(60)
+
+
+def test_timeout_terminates_and_joins_worker() -> None:
+    context = mp.get_context("spawn")
+    queue = context.Queue()
+    process = context.Process(target=_sleep_forever, args=(queue,))
+    process.start()
+
+    with pytest.raises(parse.IngestError, match="timed out"):
+        _collect_worker_result(process, queue, timeout_s=1)
+
+    assert not process.is_alive()
+    assert process.exitcode is not None
+
+
+def test_stop_worker_reaps_a_worker_still_running_after_its_result() -> None:
+    context = mp.get_context("spawn")
+    queue = context.Queue()
+    process = context.Process(target=_delayed_exit, args=(queue,))
+    process.start()
+    assert _collect_worker_result(process, queue, timeout_s=10)[0] == "ok"
+
+    parse._stop_worker(process)
+
+    assert not process.is_alive()
+    assert process.exitcode is not None
