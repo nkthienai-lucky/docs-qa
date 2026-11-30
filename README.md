@@ -69,6 +69,7 @@ Current limitations include a single baseline document, a single locally authore
 - Gradio login holders also hold admin rights, because the UI container carries `DOCSQA_ADMIN_TOKEN`.
 - `pytest`, `ragas` and `langchain-community` are installed as runtime dependencies in the image.
 - The evaluation numbers predate later pipeline changes and were not re-run (see Status).
+- Report generation: headline `thresholds` now describe the runtime default configuration `v2a` (named by `thresholds_config`; v1 is a fallback, every configuration stays in `thresholds_by_config`), and a pairwise verdict scored by one judge is that judge's verdict marked `basis: single_judge` instead of always `inconclusive` (multi-judge verdicts are `basis: judge_agreement`). The recorded reports under `eval/` were produced by the earlier code (v1 headline thresholds, single-judge pairwise verdicts forced to `inconclusive`) and were not regenerated.
 
 ## Security notes
 
