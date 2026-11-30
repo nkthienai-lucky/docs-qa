@@ -99,6 +99,32 @@ Pre-change backup: `/data/docsqa/backups/docsqa-before-production-hardening.dump
 - No document upload or provider-cost/privacy approval is implied by this file.
   Existing chatbot services remain outside this Compose project.
 
+## Rollout refresh (2026-11-30)
+
+- Deployed commit `920796e` (`main` after PR #1 and #2) as the thin layer
+  `docsqa-vps:920796e`, built `FROM docsqa-vps:product-prompt` with the source
+  tarball added to `site-packages` (the same method as the earlier `*-layer`
+  directories under `/data/docsqa/app`). Build took seconds and used no extra
+  root-disk space (`/` stayed at 3.6 GB free).
+- **`/data/docsqa/app` is not a git repository** on the VPS, so `git pull` there
+  fails; source reaches the host as tarballs. A full `docker build` of the
+  Dockerfile was avoided on purpose: `pyproject.toml`/`uv.lock` changed (four
+  directly-used dependencies were declared, all already present in the base
+  image), which would rebuild the ~3 GB dependency layer with only 3.6 GB free
+  on `/`. Do that only after freeing root-disk space.
+- `DOCSQA_IMAGE` in private `.env.vps` now points at `docsqa-vps:920796e`; the
+  previous value was backed up (mode 0600) as `.env.vps.before-920796e-*`.
+  **Rollback:** set `DOCSQA_IMAGE=docsqa-vps:product-prompt` and rerun the
+  `docker compose ... --profile runtime up -d --wait` command.
+- Verified after the rollout: API, UI and DB healthy; `/health` and `/ready`
+  OK (index identity unchanged, four existing documents intact); one grounded
+  question answered with citations and one out-of-scope question abstained;
+  no errors in the API log.
+- The VPS `compose.vps.yaml` still differs from the repository copy (the UI
+  service loads the whole `.env.vps` and the image has a default tag). It was
+  not changed in this rollout; align it deliberately, after confirming
+  `DOCSQA_ADMIN_TOKEN` is present in `.env.vps`.
+
 ## ProxyLLM gateway probe (2026-11-20)
 
 Checked `https://api.proxyllm.eu/v1` against the public API. `/v1/models`
