@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 from .corpus import normalize_text
@@ -8,6 +9,13 @@ from .retrieval import Retriever
 from .store import Hit
 
 _EXCERPT_MAX = 200
+# Conservative token estimate for the prompt guard. The generator's tokenizer
+# is not available locally (Ollama/API), so count characters: BPE tokenizers
+# average roughly 3.5-4.5 characters per token on English and Vietnamese, so
+# ``ceil(chars / 3)`` over-estimates instead of under-estimating.
+CHARS_PER_TOKEN = 3
+# Chat-template framing per message (role markers, separators).
+MESSAGE_OVERHEAD_TOKENS = 8
 
 
 class PromptBudgetError(ValueError):
@@ -27,6 +35,19 @@ def make_excerpt(text: str, max_chars: int = _EXCERPT_MAX) -> str:
     if cut > 0:
         excerpt = excerpt[:cut]
     return excerpt
+
+
+def estimate_tokens(text: str) -> int:
+    """Upper-bound-leaning token estimate: ``ceil(len(text) / CHARS_PER_TOKEN)``."""
+    return math.ceil(len(text) / CHARS_PER_TOKEN)
+
+
+def estimate_prompt_tokens(messages: list[dict[str, str]]) -> int:
+    """Estimated prompt tokens for chat ``messages``, including template framing."""
+    return sum(
+        estimate_tokens(message["content"]) + MESSAGE_OVERHEAD_TOKENS
+        for message in messages
+    )
 
 
 @dataclass(frozen=True)
@@ -136,12 +157,15 @@ class Pipeline:
 
         generation_hits = hits[: self.generation_k]
         messages = build_messages(normalized_question, generation_hits)
-        if self.prompt_token_budget is not None:
-            approximate_tokens = sum(len(message["content"].split()) for message in messages)
-            if approximate_tokens > self.prompt_token_budget:
-                raise PromptBudgetError(
-                    f"question and contexts exceed the prompt budget of {self.prompt_token_budget}"
-                )
+        # The budget already excludes the answer reserve; the contexts are
+        # counted here, once, as part of the actual prompt.
+        if (
+            self.prompt_token_budget is not None
+            and estimate_prompt_tokens(messages) > self.prompt_token_budget
+        ):
+            raise PromptBudgetError(
+                f"question and contexts exceed the prompt budget of {self.prompt_token_budget}"
+            )
         raw = self.generator.generate(messages)
         parsed = parse_answer(raw, n_contexts=len(generation_hits))
         if parsed.abstained:

@@ -410,16 +410,23 @@ def create_app(
     return app
 
 
+# Smallest prompt budget that still fits the instructions (~290 estimated
+# tokens), a question and one
+# short context; anything below fails closed at startup.
+MIN_PROMPT_TOKEN_BUDGET = 512
+
+
 def resolve_prompt_token_budget(settings) -> int:
-    """Return a fail-closed prompt budget for the configured model window."""
-    budget = (
-        settings.num_ctx
-        - settings.generator_num_predict
-        - settings.generation_k * 600
-    )
-    if budget < 256:
+    """Return a fail-closed prompt budget for the configured model window.
+
+    The budget is the context window minus the answer reserve only. The
+    retrieved contexts are part of the prompt the pipeline measures, so they
+    must not be reserved here as well (that counted them twice).
+    """
+    budget = settings.num_ctx - settings.generator_num_predict
+    if budget < MIN_PROMPT_TOKEN_BUDGET:
         raise ValueError(
-            "prompt budget requires num_ctx to exceed generation reserve and contexts"
+            "prompt budget requires num_ctx to exceed the generation reserve"
         )
     return budget
 
