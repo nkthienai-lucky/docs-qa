@@ -154,7 +154,11 @@ class Pipeline:
                     build_messages(normalized_question, generation_hits[:1])
                 )
                 retry_parsed = parse_answer(retry_raw, n_contexts=1)
-                if retry_parsed.cited and not retry_parsed.invalid_cited:
+                if (
+                    not retry_parsed.abstained
+                    and retry_parsed.cited
+                    and not retry_parsed.invalid_cited
+                ):
                     return AnswerResponse(
                         answer=retry_parsed.text,
                         abstained=False,
