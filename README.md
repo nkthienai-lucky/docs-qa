@@ -2,6 +2,78 @@
 
 A local, handwritten document-question-answering project with page-aware citations. It compares dense retrieval (V1), dense + reranking (V2a), hybrid BM25/vector + reranking (V2b), and hybrid without reranking. The web app does not import the eval-only judge adapters.
 
+[![Docker image](https://github.com/nkthienai-lucky/docs-qa/actions/workflows/docker.yml/badge.svg?branch=main)](https://github.com/nkthienai-lucky/docs-qa/actions/workflows/docker.yml)
+
+## At a glance
+
+**Problem.** An answer generated from a long PDF is only useful if the reader
+can check it. Docs-QA ingests PDFs, retrieves the passages relevant to a
+question and generates an answer that must cite them with `[N]` markers;
+each marker resolves to the file, PDF page range and the cited passage. When the
+document does not support an answer, it returns one fixed "not enough
+information" sentence instead of guessing. Retrieval variants are compared on
+a frozen evaluation protocol with a held-out split, and the README reports
+their limits as well as their results.
+
+**Architecture**
+
+- FastAPI service (`POST/GET /documents`, `POST /ask`, `/health`, `/ready`)
+  and a separate Gradio UI that calls it over HTTP.
+- Ingest: PDF validation and size limits, Docling parsing in a separate
+  worker process, page-aware chunking, embeddings, and storage in PostgreSQL +
+  pgvector (HNSW) with one transaction per document.
+- Retrieval: dense (V1), dense + cross-encoder rerank (V2a, the default), and
+  BM25 + dense with reciprocal-rank fusion, with or without rerank (V2b).
+- Generation: retrieved text goes into delimited, untrusted context blocks;
+  an answer without a valid `[N]` citation becomes an abstention.
+- Providers: local Ollama, or OpenAI-compatible / Cloudflare APIs in the cloud
+  profile. The evaluation package (retrieval metrics, Ragas, paired bootstrap)
+  is separate and is not imported by the web app.
+
+**Tech stack:** Python 3.12, uv, FastAPI, Gradio, PostgreSQL 17 + pgvector,
+psycopg 3, Docling, sentence-transformers (CPU torch in the image), rank-bm25,
+Ragas, pytest, Docker / Docker Compose, GitHub Actions.
+
+**Quick start** (runs the test suite the way CI does; needs Docker and `uv`):
+
+```bash
+docker run -d --name docsqa-test-pg -p 127.0.0.1:5432:5432 \
+  -e POSTGRES_USER=roadmap -e POSTGRES_PASSWORD=roadmap -e POSTGRES_DB=docsqa_test \
+  pgvector/pgvector:pg17   # throwaway test database, loopback only
+uv sync --frozen && uv run pytest -q
+```
+
+The tests mock Ollama, the provider APIs and model loading, so no GPU, Ollama
+or network model download is needed. On Linux, `uv sync` installs the locked
+CUDA torch wheels; CI swaps in the CPU wheels of the same versions (see
+[`ci.yml`](.github/workflows/ci.yml)). Running the app itself needs Ollama and
+its models: see [Local setup](#local-setup).
+
+**Engineering highlights**
+
+- CI on every pull request ([`ci.yml`](.github/workflows/ci.yml)): pre-commit
+  hooks (ruff, gitleaks), a gitleaks scan of the full git history, and the
+  pytest suite with coverage against a real PostgreSQL 17 + pgvector service
+  container. The Docker image is built on PRs that touch it and published to
+  GHCR from `main` and version tags ([`docker.yml`](.github/workflows/docker.yml)).
+- Consistency by transaction: chunk text, metadata and vectors live in one
+  PostgreSQL database ([ADR-0001](docs/adr/0001-postgresql-pgvector-as-the-only-store.md)),
+  and the in-memory BM25 index refreshes from a `corpus_version` row bumped
+  in the same transaction as each write ([ADR-0005](docs/adr/0005-bm25-refresh-by-corpus-version.md)).
+- A checkable grounding contract: fixed abstention sentence and strict `[N]`
+  citations ([ADR-0002](docs/adr/0002-fixed-abstention-sentence-and-citation-contract.md),
+  [`tests/test_citation_contract.py`](tests/test_citation_contract.py)).
+- Defensive defaults: oversized uploads get 413 before the body is read
+  ([ADR-0006](docs/adr/0006-reject-oversized-uploads-in-asgi-middleware.md)),
+  and Compose publishes ports on loopback only
+  ([ADR-0004](docs/adr/0004-loopback-only-port-publishing.md)); both are
+  pinned by tests such as [`tests/test_upload_size_middleware.py`](tests/test_upload_size_middleware.py)
+  and [`tests/test_security_sweep.py`](tests/test_security_sweep.py).
+- Evaluation reported with its limits: the V2a default is recorded as a
+  documented choice because the dev split showed no detectable difference
+  from V1 ([ADR-0003](docs/adr/0003-v2a-as-runtime-default.md)). All decision
+  records: [docs/adr/](docs/adr/README.md).
+
 ## Status
 
 - Stage 3 implementation, evaluation, security sweep, and UI are complete for the current local deployment scope.
