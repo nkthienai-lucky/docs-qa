@@ -1,0 +1,5 @@
+# Reviewed false positives (rule generic-api-key): both findings are English
+# prose in docs/deployment-vps.md about ingress and rate limits, matched in
+# the historical commits below. No credential is present at either location.
+38e1bb18bb9641ef9ca7f0cb76da01f1e23d9efd:docs/deployment-vps.md:generic-api-key:196
+faf4f1c3056269fa7ed9c148096eafc8360bb2e0:docs/deployment-vps.md:generic-api-key:87

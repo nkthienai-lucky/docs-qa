@@ -39,3 +39,8 @@ testpaths = ["tests"]
 markers = [
   "integration: requires local PostgreSQL and pgvector",
 ]
+
+[dependency-groups]
+dev = [
+    "pytest-cov>=7.1,<8",
+]

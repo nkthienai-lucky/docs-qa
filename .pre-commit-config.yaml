@@ -3,3 +3,8 @@ repos:
     rev: v8.28.0
     hooks:
       - id: gitleaks
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    # Keep in step with the ruff version resolved in uv.lock.
+    rev: v0.17.5
+    hooks:
+      - id: ruff-check

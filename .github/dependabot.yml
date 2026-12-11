@@ -1,0 +1,27 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      github-actions-minor-patch:
+        update-types: [minor, patch]
+
+  # Python dependencies from pyproject.toml + uv.lock.
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    ignore:
+      # The Dockerfile installs these as CPU wheels with hand-pinned versions;
+      # bump them there and in uv.lock together, not via Dependabot.
+      - dependency-name: torch
+      - dependency-name: torchvision
+    groups:
+      python-minor-patch:
+        update-types: [minor, patch]
+
