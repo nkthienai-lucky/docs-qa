@@ -37,12 +37,14 @@ Ragas, pytest, Docker / Docker Compose, GitHub Actions.
 **Quick start** (runs the test suite the way CI does; needs Docker and `uv`):
 
 ```bash
+# Throwaway test database on loopback; the chain stops at the first failure
+# and gives up if PostgreSQL is not ready after about a minute.
 docker run -d --name docsqa-test-pg -p 127.0.0.1:5432:5432 \
-  -e POSTGRES_USER=roadmap -e POSTGRES_PASSWORD=roadmap -e POSTGRES_DB=docsqa_test \
-  pgvector/pgvector:pg17   # throwaway test database, loopback only
-until docker exec docsqa-test-pg pg_isready -h 127.0.0.1 -U roadmap -d docsqa_test; do sleep 1; done
-uv sync --frozen && uv run pytest -q
-docker rm -f docsqa-test-pg   # clean up afterwards
+    -e POSTGRES_USER=roadmap -e POSTGRES_PASSWORD=roadmap -e POSTGRES_DB=docsqa_test \
+    pgvector/pgvector:pg17 \
+  && sh -c 'for i in $(seq 60); do docker exec docsqa-test-pg pg_isready -q -h 127.0.0.1 -U roadmap -d docsqa_test && exit 0; sleep 1; done; echo "PostgreSQL not ready after ~60 s" >&2; exit 1' \
+  && uv sync --frozen && uv run pytest -q
+docker rm -f docsqa-test-pg   # clean up afterwards, also after a failed start
 ```
 
 The integration tests connect to `localhost:5432` (fixed in
