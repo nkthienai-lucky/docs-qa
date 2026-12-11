@@ -43,3 +43,8 @@ eval/doc-test-golden/
 
 # Local diagnostic snapshots computed with the stale retrieval metric
 eval/protocol-v2/diagnostic-gpu/
+
+# Coverage output (CI uploads coverage.xml as an artifact)
+.coverage
+.coverage.*
+coverage.xml
