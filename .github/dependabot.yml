@@ -21,6 +21,22 @@ updates:
       # bump them there and in uv.lock together, not via Dependabot.
       - dependency-name: torch
       - dependency-name: torchvision
+      # transformers >=5.25 requires huggingface-hub>=2.4, but gradio 5.x
+      # caps huggingface-hub<2. Taking it made the resolver silently
+      # downgrade gradio 5.50 -> 5.38 (PR #10). Revisit with a gradio 6
+      # migration; pyproject's gradio floor turns any such downgrade into a
+      # resolution failure instead.
+      - dependency-name: transformers
+        versions: [">=5.25"]
+      # fastapi >=0.165 requires starlette 1.x, which gradio 5.x rejects
+      # (same silent gradio downgrade). Revisit with gradio 6.
+      - dependency-name: fastapi
+        versions: [">=0.165"]
+      # langchain-community is exact-pinned for ragas; a 0.x minor can break
+      # it (0.4 removed modules ragas <0.4.4 imports). Patches still arrive
+      # in the group; minor/major bumps need a manual ragas eval smoke test.
+      - dependency-name: langchain-community
+        update-types: [version-update:semver-minor, version-update:semver-major]
     groups:
       python-minor-patch:
         update-types: [minor, patch]
