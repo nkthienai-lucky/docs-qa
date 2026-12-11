@@ -272,9 +272,8 @@ def test_second_upload_is_rejected_while_first_ingest_is_blocked(tmp_path, monke
 def test_writer_timeout_raises_and_unblocks_readers():
     gate = api.RuntimeGate()
     with gate.reader():
-        with pytest.raises(api.RuntimeBusy):
-            with gate.writer(timeout=0.05):
-                pass
+        with pytest.raises(api.RuntimeBusy), gate.writer(timeout=0.05):
+            pass
         # The abandoned writer must not leave readers queued behind it.
         with gate.reader():
             pass

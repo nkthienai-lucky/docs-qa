@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
+
+import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -47,5 +50,9 @@ def test_tracked_eval_files_do_not_embed_corpus_contexts() -> None:
     assert offenders == [], offenders
 
 
+@pytest.mark.skipif(
+    os.environ.get("CI") == "true",
+    reason="per-question.csv is a gitignored local-only artifact; a CI checkout never has it",
+)
 def test_corpus_excerpt_files_remain_available_locally() -> None:
     assert (REPO / "eval/protocol-v2/report-final-rerun-gpu-api/per-question.csv").exists()

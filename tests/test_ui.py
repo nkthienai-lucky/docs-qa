@@ -606,7 +606,7 @@ def test_ask_ui_handler_shows_filename_instead_of_doc_id():
         def list_documents(self):
             return [{"doc_id": "abc123", "source": "report.pdf"}]
 
-    _, picker, detail, citations, _ = _make_ask_ui_handler(Client())("q", "v2a", None)
+    _, _picker, detail, citations, _ = _make_ask_ui_handler(Client())("q", "v2a", None)
     assert citations[0].source == "report.pdf"
     assert "report.pdf" in detail
 
