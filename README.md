@@ -1,8 +1,8 @@
 # Docs-QA
 
-A local, handwritten document-question-answering project with page-aware citations. It compares dense retrieval (V1), dense + reranking (V2a), hybrid BM25/vector + reranking (V2b), and hybrid without reranking. The web app does not import the eval-only judge adapters.
+[![CI](https://github.com/nkthienai-lucky/docs-qa/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/nkthienai-lucky/docs-qa/actions/workflows/ci.yml) [![Docker image](https://github.com/nkthienai-lucky/docs-qa/actions/workflows/docker.yml/badge.svg?branch=main)](https://github.com/nkthienai-lucky/docs-qa/actions/workflows/docker.yml)
 
-[![Docker image](https://github.com/nkthienai-lucky/docs-qa/actions/workflows/docker.yml/badge.svg?branch=main)](https://github.com/nkthienai-lucky/docs-qa/actions/workflows/docker.yml)
+A local, handwritten document-question-answering project with page-aware citations. It compares dense retrieval (V1), dense + reranking (V2a), hybrid BM25/vector + reranking (V2b), and hybrid without reranking. The web app does not import the eval-only judge adapters.
 
 ## At a glance
 
@@ -40,8 +40,17 @@ Ragas, pytest, Docker / Docker Compose, GitHub Actions.
 docker run -d --name docsqa-test-pg -p 127.0.0.1:5432:5432 \
   -e POSTGRES_USER=roadmap -e POSTGRES_PASSWORD=roadmap -e POSTGRES_DB=docsqa_test \
   pgvector/pgvector:pg17   # throwaway test database, loopback only
+until docker exec docsqa-test-pg pg_isready -h 127.0.0.1 -U roadmap -d docsqa_test; do sleep 1; done
 uv sync --frozen && uv run pytest -q
+docker rm -f docsqa-test-pg   # clean up afterwards
 ```
+
+The integration tests connect to `localhost:5432` (fixed in
+`tests/test_store.py`). If another PostgreSQL already listens there, the
+`docker run` fails because the port is in use: stop that instance first, or
+skip the container if it already has pgvector and a `docsqa_test` database
+for user `roadmap`. The integration tests drop and recreate their tables in
+`docsqa_test`, so never point them at a database you want to keep.
 
 The tests mock Ollama, the provider APIs and the reranker, so no GPU or Ollama
 is needed; the PDF parsing tests run real Docling, which downloads its public
