@@ -43,11 +43,13 @@ docker run -d --name docsqa-test-pg -p 127.0.0.1:5432:5432 \
 uv sync --frozen && uv run pytest -q
 ```
 
-The tests mock Ollama, the provider APIs and model loading, so no GPU, Ollama
-or network model download is needed. On Linux, `uv sync` installs the locked
-CUDA torch wheels; CI swaps in the CPU wheels of the same versions (see
-[`ci.yml`](.github/workflows/ci.yml)). Running the app itself needs Ollama and
-its models: see [Local setup](#local-setup).
+The tests mock Ollama, the provider APIs and the reranker, so no GPU or Ollama
+is needed; the PDF parsing tests run real Docling, which downloads its public
+layout/table models from the Hugging Face Hub on first use. Tests that need
+private fixtures or local-only evaluation outputs are skipped. On Linux,
+`uv sync` installs the locked CUDA torch wheels; CI swaps in the CPU wheels of
+the same versions (see [`ci.yml`](.github/workflows/ci.yml)). Running the app
+itself needs Ollama and its models: see [Local setup](#local-setup).
 
 **Engineering highlights**
 
