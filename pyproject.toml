@@ -16,7 +16,7 @@ dependencies = [
   "ragas>=0.4,<0.5",
   "sentence-transformers>=5,<7",
   "rank-bm25>=0.2,<1",
-  "langchain-community==0.3.29",
+  "langchain-community==0.3.31",
   "transformers==5.24.1",
   "python-multipart>=0.0.9",
   "pyyaml>=6",
