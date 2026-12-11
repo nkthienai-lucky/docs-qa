@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 from pathlib import Path
 
@@ -50,9 +49,15 @@ def test_tracked_eval_files_do_not_embed_corpus_contexts() -> None:
     assert offenders == [], offenders
 
 
+# per-question.csv is gitignored and lives only next to the owner's local
+# evaluation outputs. A fresh clone or a CI checkout has neither, so the check
+# only applies where the local evaluation workspace exists.
+LOCAL_EVAL_WORKSPACE = REPO / "eval/protocol-v2/rerun-gpu-2026-11-19"
+
+
 @pytest.mark.skipif(
-    os.environ.get("CI") == "true",
-    reason="per-question.csv is a gitignored local-only artifact; a CI checkout never has it",
+    not LOCAL_EVAL_WORKSPACE.is_dir(),
+    reason="local-only evaluation outputs are not present in this checkout",
 )
 def test_corpus_excerpt_files_remain_available_locally() -> None:
     assert (REPO / "eval/protocol-v2/report-final-rerun-gpu-api/per-question.csv").exists()
