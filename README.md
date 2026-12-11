@@ -1,6 +1,6 @@
 # Docs-QA
 
-[![CI](https://github.com/nkthienai-lucky/docs-qa/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/nkthienai-lucky/docs-qa/actions/workflows/ci.yml)
+[![CI](https://github.com/nkthienai-lucky/docs-qa/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/nkthienai-lucky/docs-qa/actions/workflows/ci.yml) [![Docker image](https://github.com/nkthienai-lucky/docs-qa/actions/workflows/docker.yml/badge.svg?branch=main)](https://github.com/nkthienai-lucky/docs-qa/actions/workflows/docker.yml)
 
 A local, handwritten document-question-answering project with page-aware citations. It compares dense retrieval (V1), dense + reranking (V2a), hybrid BM25/vector + reranking (V2b), and hybrid without reranking. The web app does not import the eval-only judge adapters.
 
