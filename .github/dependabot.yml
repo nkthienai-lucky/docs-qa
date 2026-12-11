@@ -37,6 +37,10 @@ updates:
       # in the group; minor/major bumps need a manual ragas eval smoke test.
       - dependency-name: langchain-community
         update-types: [version-update:semver-minor, version-update:semver-major]
+      # Gradio 6 is a manual UI migration (issue #19); minor/patch
+      # updates within 5.x still arrive. Remove this when the migration lands.
+      - dependency-name: gradio
+        update-types: [version-update:semver-major]
     groups:
       python-minor-patch:
         update-types: [minor, patch]
