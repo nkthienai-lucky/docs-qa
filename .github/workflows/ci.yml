@@ -1,0 +1,142 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    # Weekly run against the locked dependencies and the latest action/runner
+    # images, to catch drift that no commit triggered (Mondays 02:00 UTC).
+    - cron: "0 2 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Same uv version as the Dockerfile, so the lockfile is read the same way.
+  UV_VERSION: "0.13.6"
+  GITLEAKS_VERSION: "8.28.0"
+
+jobs:
+  lint:
+    name: Lint (pre-commit + gitleaks history)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Full history for the gitleaks history scan below.
+          fetch-depth: 0
+
+      - uses: astral-sh/setup-uv@v10.4.2  # setup-uv publishes no floating major tag
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: .pre-commit-config.yaml
+
+      - name: Cache pre-commit environments
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/pre-commit
+          key: pre-commit-${{ runner.os }}-${{ hashFiles('.pre-commit-config.yaml') }}
+
+      - name: Run pre-commit hooks on all files
+        run: uvx --from 'pre-commit>=4,<5' pre-commit run --all-files --show-diff-on-failure
+
+      # The gitleaks pre-commit hook only inspects staged changes, which are
+      # empty in CI. Scan the full git history with the same pinned version.
+      - name: Scan git history with gitleaks
+        run: |
+          base="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          cd "$RUNNER_TEMP"
+          curl -sSfLO "$base/$archive"
+          curl -sSfL "$base/gitleaks_${GITLEAKS_VERSION}_checksums.txt" | grep " ${archive}\$" | sha256sum --check --strict
+          tar -xzf "$archive" gitleaks
+          cd "$GITHUB_WORKSPACE"
+          "$RUNNER_TEMP/gitleaks" git --redact --verbose --no-banner .
+
+  test:
+    name: Tests (Python 3.12, PostgreSQL 17 + pgvector)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        # Matches TEST_DATABASE_URL in tests/test_store.py; these are
+        # throwaway credentials for an ephemeral CI container only.
+        env:
+          POSTGRES_USER: roadmap
+          POSTGRES_PASSWORD: roadmap
+          POSTGRES_DB: docsqa_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U roadmap -d docsqa_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v7
+
+      # Ollama, the provider APIs and the reranker are mocked in the suite,
+      # but tests/test_parse.py and tests/test_ingest.py run real Docling
+      # parsing on generated PDFs, which needs Docling's public layout and
+      # table models from the Hugging Face Hub. Download them once per
+      # lockfile and reuse them from the cache.
+      - name: Cache Hugging Face models (Docling)
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/huggingface
+          key: hf-docling-${{ runner.os }}-${{ hashFiles('uv.lock') }}
+          restore-keys: hf-docling-${{ runner.os }}-
+
+      - uses: astral-sh/setup-uv@v10.4.2  # setup-uv publishes no floating major tag
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      # Like the Dockerfile: keep every locked version, but replace the CUDA
+      # torch/torchvision wheels (and their nvidia-*/cuda-*/triton deps) with
+      # the CPU builds of the same versions. Saves several GB per run.
+      - name: Install locked dependencies with CPU-only torch
+        run: |
+          locked=$(uv export --frozen --all-groups --no-emit-project --no-hashes --no-annotate --no-header)
+          skip=()
+          while read -r pkg; do
+            skip+=(--no-install-package "$pkg")
+          done < <(printf '%s\n' "$locked" | sed -E 's/[=; ].*//' | grep -E '^(torch|torchvision|triton|nvidia-.+|cuda-.+)$')
+          uv sync --frozen "${skip[@]}"
+          torch_version=$(printf '%s\n' "$locked" | sed -nE 's/^torch==([^ ;]+).*/\1/p')
+          torchvision_version=$(printf '%s\n' "$locked" | sed -nE 's/^torchvision==([^ ;]+).*/\1/p')
+          uv pip install --no-deps --torch-backend cpu "torch==${torch_version}" "torchvision==${torchvision_version}"
+          uv run --no-sync python -c 'import torch, torchvision; assert torch.__version__.endswith("+cpu") and torchvision.__version__.endswith("+cpu"), (torch.__version__, torchvision.__version__); print(torch.__version__, torchvision.__version__)'
+
+      # --no-sync: a plain `uv run` would re-sync and reinstall CUDA torch.
+      - name: Run pytest with coverage
+        run: uv run --no-sync pytest -q -rs --cov=docsqa --cov-report=xml --cov-report=term
+
+      - name: Coverage summary
+        if: ${{ !cancelled() && hashFiles('coverage.xml') != '' }}
+        run: |
+          {
+            echo "## Coverage (src/docsqa)"
+            echo
+            uv run --no-sync coverage report --format=markdown
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload coverage.xml
+        if: ${{ !cancelled() && hashFiles('coverage.xml') != '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-xml
+          path: coverage.xml
+          if-no-files-found: error
