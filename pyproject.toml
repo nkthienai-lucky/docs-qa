@@ -12,7 +12,7 @@ dependencies = [
   "pytest>=8,<10",
   "docling>=2.0,<3",
   "ragas>=0.4,<0.5",
-  "sentence-transformers>=5,<6",
+  "sentence-transformers>=5,<7",
   "rank-bm25>=0.2,<1",
   "langchain-community==0.3.29",
   "transformers==5.17.0",
