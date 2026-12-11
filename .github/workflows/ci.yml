@@ -82,13 +82,20 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 20
-    env:
-      # The suite mocks Ollama, provider APIs and model loading; fail fast
-      # instead of downloading Hugging Face models if that ever regresses.
-      HF_HUB_OFFLINE: "1"
-      TRANSFORMERS_OFFLINE: "1"
     steps:
       - uses: actions/checkout@v7
+
+      # Ollama, the provider APIs and the reranker are mocked in the suite,
+      # but tests/test_parse.py and tests/test_ingest.py run real Docling
+      # parsing on generated PDFs, which needs Docling's public layout and
+      # table models from the Hugging Face Hub. Download them once per
+      # lockfile and reuse them from the cache.
+      - name: Cache Hugging Face models (Docling)
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/huggingface
+          key: hf-docling-${{ runner.os }}-${{ hashFiles('uv.lock') }}
+          restore-keys: hf-docling-${{ runner.os }}-
 
       - uses: astral-sh/setup-uv@v10.4.2  # setup-uv publishes no floating major tag
         with:
