@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/nkthienai-lucky/docs-qa/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/nkthienai-lucky/docs-qa/actions/workflows/ci.yml) [![Docker image](https://github.com/nkthienai-lucky/docs-qa/actions/workflows/docker.yml/badge.svg?branch=main)](https://github.com/nkthienai-lucky/docs-qa/actions/workflows/docker.yml)
 
-A local, handwritten document-question-answering project with page-aware citations. It compares dense retrieval (V1), dense + reranking (V2a), hybrid BM25/vector + reranking (V2b), and hybrid without reranking. The web app does not import the eval-only judge adapters.
+A local document-question-answering project with page-aware citations. It compares dense retrieval (V1), dense + reranking (V2a), hybrid BM25/vector + reranking (V2b), and hybrid without reranking. The web app does not import the eval-only judge adapters.
 
 ## At a glance
 
@@ -111,15 +111,20 @@ The BM25 index (V2b) is held in memory and refreshed only when the corpus change
 
 ## Local setup
 
-Requirements: Python 3.12, `uv`, Docker with the pgvector image, and Ollama. The default DB is `roadmap_pg` on localhost with database `docsqa`; integration tests use `docsqa_test`. Ensure Postgres and Ollama are bound to `127.0.0.1` and are not exposed to an untrusted network.
+Requirements: Python 3.12, `uv`, Docker with the pgvector image, and Ollama. The default `DATABASE_URL` is `postgresql://roadmap:roadmap@localhost:5432/docsqa` (local development credentials only); integration tests use `docsqa_test`. Ensure Postgres and Ollama are bound to `127.0.0.1` and are not exposed to an untrusted network.
 
 ```bash
 uv sync
 cp .env.example .env  # set only local values; never commit .env
-# Start the project's pgvector container using the locally approved Docker setup.
+# PostgreSQL + pgvector on loopback; data persists in the docsqa-pgdata volume.
+docker run -d --name docsqa-pg -p 127.0.0.1:5432:5432 \
+    -e POSTGRES_USER=roadmap -e POSTGRES_PASSWORD=roadmap -e POSTGRES_DB=docsqa \
+    -v docsqa-pgdata:/var/lib/postgresql/data pgvector/pgvector:pg17
+until docker exec docsqa-pg pg_isready -q -h 127.0.0.1 -U roadmap -d docsqa; do sleep 1; done
+docker exec docsqa-pg createdb -U roadmap docsqa_test   # used by the integration tests
+# Ollama must be running before the pulls (`ollama serve` in another terminal if it is not a service).
 ollama pull qwen3.5:9b
 ollama pull qwen3-embedding:0.6b
-ollama serve
 uv run pytest -q
 uv run docsqa-ui
 ```
